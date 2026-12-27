@@ -1393,3 +1393,40 @@ test('kit.storageService and adapter.dom sidebarList decouple refreshSidebarList
   kit.refreshSidebarList({ resetExpanded: true });
   assert.deepEqual(JSON.parse(stored.get('sidebar_section_display')), { onlyShowFirstFewConvos: {}, keep: 'ok' });
 });
+
+test('sidebar storage reset survives a failed write, ignores malformed snapshots and stops on disable', () => {
+  const key = 'sidebar_section_display';
+  let raw = JSON.stringify({ keep: 7, onlyShowFirstFewConvos: { a: false } });
+  let attempts = 0;
+  const storageService = {
+    get: name => name === key ? raw : null,
+    store(name, value) {
+      if (++attempts === 1) throw new Error('storage not ready');
+      if (name === key) raw = value;
+    }
+  };
+  const root = { __reactFiber$test: { tag: 10, memoizedProps: { value: { core: { storageService } } } } };
+  const ctx = vm.createContext({
+    document: { querySelector: selector => selector === '#root' ? { firstElementChild: root } : null },
+    __agyNativeBindings: { names: { sidebarItems: 'makeRows' } }, makeRows: () => []
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), ctx);
+  const { kit, setEnabled, dispose } = ctx.__agyNativeAdapter;
+  kit.onSidebarItems(rows => rows);
+  const reset = () => kit.refreshSidebarList({ resetExpanded: true });
+  reset();
+  kit.syncSidebarHooks();
+  kit.syncSidebarHooks();
+  assert.equal(attempts, 2, 'one failed write and one successful retry');
+  assert.deepEqual(JSON.parse(raw), { keep: 7, onlyShowFirstFewConvos: {} });
+  for (raw of ['[1,2]', '{bad json', null]) {
+    reset();
+    assert.deepEqual(JSON.parse(raw), { onlyShowFirstFewConvos: {} });
+  }
+  setEnabled(false);
+  reset();
+  kit.syncSidebarHooks();
+  dispose();
+  reset();
+  assert.equal(attempts, 5, 'a stale caller cannot write after disable or dispose');
+});
