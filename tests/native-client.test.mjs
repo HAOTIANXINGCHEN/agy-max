@@ -1286,6 +1286,18 @@ test('pageSource and executionState locate localized Antigravity 2.43+ composers
   );
 });
 
+test('a stale legacy dispatch cannot block the active sidebar hook', () => {
+  const next = [];
+  const state = { onlyShowFirstFewConvos: { project: false }, keep: 'ok' };
+  const legacy = { memoizedState: state, queue: { dispatch: () => { throw new Error('stale dispatch'); } } };
+  legacy.next = { memoizedState: state, queue: { dispatch: update => next.push(update(state)) } };
+  const list = { __reactFiber$list: { memoizedState: legacy } };
+  const ctx = vm.createContext({ document: { querySelector: sel => sel.includes('conversation-list-sidebar') ? list : null } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), ctx);
+  ctx.__agyNativeAdapter.kit.refreshSidebarList({ resetExpanded: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(next)), [{ onlyShowFirstFewConvos: {}, keep: 'ok' }]);
+});
+
 test('2.43 project folding notifies the persistent sidebar store immediately and preserves pagination', () => {
   const source = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
   const initial = { onlyShowFirstFewConvos: { project: false }, keep: 'layout' };
@@ -1312,9 +1324,26 @@ test('2.43 project folding notifies the persistent sidebar store immediately and
   kit.refreshSidebarList({ resetExpanded: true });
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), { onlyShowFirstFewConvos: {}, keep: 'layout' });
   assert.equal(renders.length, 2);
-  hook.memoizedState.enabled = false;
+  for (const falsy of [false, 0, '', null, undefined]) {
+    hook.memoizedState.enabled = falsy;
+    kit.refreshSidebarList();
+    assert.equal(renders.length, 2);
+  }
+  const broken = {
+    memoizedState: {
+      key: 'sidebar_section_display',
+      enabled: true,
+      store: { getSnapshot() { throw new Error('boom'); }, setValue() { assert.fail('broken store'); } }
+    },
+    next: hook
+  };
+  unrelated.next = broken;
+  delete hook.memoizedState.enabled;
+  snapshot = 'corrupted';
+  store.getSnapshot = () => ({ onlyShowFirstFewConvos: { project: false } });
   kit.refreshSidebarList();
-  assert.equal(renders.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), { onlyShowFirstFewConvos: {} });
+  assert.equal(renders.length, 3);
 });
 
 test('project fold refresh reaches the 2.43 list owner without a translated navigation label (#200)', () => {

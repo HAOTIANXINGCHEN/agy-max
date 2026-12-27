@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
 import { checkForUpdates } from '../lib/updates.mjs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import tls from 'node:tls';
 import {
   DEFAULT_PROXY_BYPASS,
   buildSocks5ConnectPacket,
@@ -268,4 +270,208 @@ test('buildSocks5ConnectPacket encodes IPv4, IPv6, IDN punycode, and rejects inv
   assert.throws(() => buildSocks5ConnectPacket('bad host', 443), /主机名无效/);
   assert.throws(() => buildSocks5ConnectPacket('example.com', 0), /端口无效/);
   assert.throws(() => buildSocks5ConnectPacket('example.com', 70000), /端口无效/);
+});
+
+function createSelfSignedCert(hostnames) {
+  const names = Array.isArray(hostnames) ? hostnames : [hostnames];
+  const primary = names[0];
+  const derLen = len => {
+    if (len < 0x80) return Buffer.from([len]);
+    const bytes = [];
+    for (let n = len; n > 0; n >>= 8) bytes.unshift(n & 0xff);
+    return Buffer.from([0x80 | bytes.length, ...bytes]);
+  };
+  const derTag = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+  const derSeq = (...items) => derTag(0x30, Buffer.concat(items));
+  const derSet = (...items) => derTag(0x31, Buffer.concat(items));
+  const derInt = num => {
+    const bytes = [];
+    let n = BigInt(num);
+    do { bytes.unshift(Number(n & 0xffn)); n >>= 8n; } while (n > 0n);
+    if (bytes[0] & 0x80) bytes.unshift(0x00);
+    return derTag(0x02, Buffer.from(bytes));
+  };
+  const derOid = oid => {
+    const parts = oid.split('.').map(Number);
+    const out = [parts[0] * 40 + parts[1]];
+    for (let i = 2; i < parts.length; i++) {
+      let v = parts[i];
+      const enc = [v & 0x7f];
+      while ((v >>= 7) > 0) enc.unshift(0x80 | (v & 0x7f));
+      out.push(...enc);
+    }
+    return derTag(0x06, Buffer.from(out));
+  };
+  const derBitString = buf => derTag(0x03, Buffer.concat([Buffer.from([0x00]), buf]));
+  const derUtcTime = date => {
+    const pad = n => String(n).padStart(2, '0');
+    const s = `${String(date.getUTCFullYear()).slice(-2)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
+    return derTag(0x17, Buffer.from(s, 'ascii'));
+  };
+
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ type: 'spki', format: 'der' });
+  const sigAlg = derSeq(derOid('1.2.840.10045.4.3.2'));
+  const name = derSeq(derSet(derSeq(derOid('2.5.4.3'), derTag(0x0c, Buffer.from(primary, 'utf8')))));
+  const now = Date.now();
+  const validity = derSeq(derUtcTime(new Date(now - 86_400_000)), derUtcTime(new Date(now + 86_400_000)));
+  const sanExt = derSeq(
+    derOid('2.5.29.17'),
+    derTag(0x04, derSeq(...names.map(h => (net.isIPv4(h)
+      ? derTag(0x87, Buffer.from(h.split('.').map(Number)))
+      : derTag(0x82, Buffer.from(h, 'ascii'))))))
+  );
+  const tbs = derSeq(derTag(0xa0, derInt(2)), derInt(1), sigAlg, name, validity, name, spki, derTag(0xa3, derSeq(sanExt)));
+  const sig = crypto.sign('sha256', tbs, privateKey);
+  const certDer = derSeq(tbs, sigAlg, derBitString(sig));
+  const b64 = certDer.toString('base64').match(/.{1,64}/g).join('\n');
+  return {
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    cert: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`
+  };
+}
+
+function listenHttps(options, handler) {
+  return new Promise((resolve, reject) => {
+    const server = https.createServer(options, handler);
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        port,
+        close: () => new Promise(done => {
+          server.close(() => done());
+          server.closeAllConnections?.();
+        })
+      });
+    });
+  });
+}
+
+test('createProxyFetcher verifies IP-only certificates against targetHost over HTTP CONNECT and SOCKS5 without DEP0123 warnings', async t => {
+  const targetHost = '203.0.113.10';
+  const { key, cert } = createSelfSignedCert(targetHost);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ip-ok');
+  });
+  const pipeTo = (clientSocket, leftover, reply) => {
+    const upstream = net.connect(httpsServer.port, '127.0.0.1', () => {
+      clientSocket.write(reply);
+      if (leftover.length) upstream.write(leftover);
+      clientSocket.pipe(upstream);
+      upstream.pipe(clientSocket);
+    });
+    upstream.on('error', () => clientSocket.destroy());
+    clientSocket.on('error', () => upstream.destroy());
+    upstream.on('close', () => clientSocket.destroy());
+    clientSocket.on('close', () => upstream.destroy());
+  };
+  const httpProxy = await listenTcp(clientSocket => {
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      const endIdx = buf.indexOf('\r\n\r\n');
+      if (endIdx === -1) return;
+      clientSocket.off('data', onData);
+      pipeTo(clientSocket, buf.subarray(endIdx + 4), 'HTTP/1.1 200 Connection Established\r\n\r\n');
+    };
+    clientSocket.on('data', onData);
+  });
+  const socksProxy = await listenTcp(clientSocket => {
+    clientSocket.once('data', () => {
+      clientSocket.write(Buffer.from([5, 0]));
+      clientSocket.once('data', () => {
+        pipeTo(clientSocket, Buffer.alloc(0), Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+      });
+    });
+  });
+  const depWarnings = [];
+  const onWarning = warning => {
+    if (warning?.code === 'DEP0123') depWarnings.push(warning.message);
+  };
+  process.on('warning', onWarning);
+  t.after(async () => {
+    process.off('warning', onWarning);
+    await httpProxy.close();
+    await socksProxy.close();
+    await httpsServer.close();
+  });
+
+  for (const proxyUrl of [`http://127.0.0.1:${httpProxy.port}`, `socks5://127.0.0.1:${socksProxy.port}`]) {
+    // A caller's cached DNS name must never replace the IP in certificate checks.
+    const doFetch = createProxyFetcher({ proxyUrl, strictProxy: true, tlsOptions: { ca: cert, servername: 'stale.test' } });
+    const res = await doFetch(`https://${targetHost}/v1/models`, { timeoutMs: 5000 });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'ip-ok');
+    await assert.rejects(() => doFetch('https://203.0.113.11/v1/models', { timeoutMs: 5000 }), /IP|altname|certificate/i);
+  }
+  assert.deepEqual(depWarnings, []);
+});
+
+test('unread TLS session tickets on a new proxied socket skip only the first hasPendingRead check (#886)', async t => {
+  const targetHost = 'tickets.test';
+  const { key, cert } = createSelfSignedCert(targetHost);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => res.end('ok'));
+  const httpProxy = await listenTcp(clientSocket => {
+    clientSocket.once('data', () => {
+      const upstream = net.connect(httpsServer.port, '127.0.0.1', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+    });
+  });
+
+  const origConnect = tls.connect;
+  let capturedHandle = null;
+  let patchedProto = null;
+  let prevProtoDesc = undefined;
+  tls.connect = (...args) => {
+    const socket = origConnect(...args);
+    socket.once('secureConnect', () => {
+      capturedHandle = socket._handle;
+      if (capturedHandle && !patchedProto) {
+        patchedProto = Object.getPrototypeOf(capturedHandle);
+        prevProtoDesc = Object.getOwnPropertyDescriptor(patchedProto, 'hasPendingRead');
+        patchedProto.hasPendingRead = () => true;
+      }
+    });
+    return socket;
+  };
+  t.after(async () => {
+    tls.connect = origConnect;
+    if (patchedProto) {
+      if (prevProtoDesc) Object.defineProperty(patchedProto, 'hasPendingRead', prevProtoDesc);
+      else delete patchedProto.hasPendingRead;
+    }
+    await httpProxy.close();
+    await httpsServer.close();
+  });
+
+  const doFetch = createProxyFetcher({ proxyUrl: `http://127.0.0.1:${httpProxy.port}`, strictProxy: true, tlsOptions: { ca: cert } });
+  const res = await doFetch(`https://${targetHost}/file`, { timeoutMs: 5000 });
+  assert.equal(await res.text(), 'ok');
+  assert.ok(capturedHandle);
+  if (Object.hasOwn(capturedHandle, 'hasPendingRead')) {
+    assert.equal(capturedHandle.hasPendingRead(), false, 'first pending-read check on new TLS socket is skipped');
+  }
+  assert.equal(capturedHandle.hasPendingRead(), true, 'subsequent pending-read checks still consult the underlying handle');
+});
+
+test('CONNECT and Host both use a bracketed IPv6 authority', async t => {
+  let request = '';
+  const proxy = await listenTcp(socket => {
+    socket.on('data', chunk => {
+      request += chunk;
+      if (request.includes('\r\n\r\n')) socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
+  });
+  t.after(() => proxy.close());
+  await assert.rejects(httpsRequestThroughProxy('https://[2001:db8::1]:8443/', `http://127.0.0.1:${proxy.port}`, { timeoutMs: 3000 }), /502/);
+  assert.deepEqual(request.split('\r\n').slice(0, 2), [
+    'CONNECT [2001:db8::1]:8443 HTTP/1.1', 'Host: [2001:db8::1]:8443'
+  ]);
 });
