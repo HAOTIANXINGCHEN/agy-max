@@ -1312,9 +1312,26 @@ test('2.43 project folding notifies the persistent sidebar store immediately and
   kit.refreshSidebarList({ resetExpanded: true });
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), { onlyShowFirstFewConvos: {}, keep: 'layout' });
   assert.equal(renders.length, 2);
-  hook.memoizedState.enabled = false;
+  for (const falsy of [false, 0, '', null, undefined]) {
+    hook.memoizedState.enabled = falsy;
+    kit.refreshSidebarList();
+    assert.equal(renders.length, 2);
+  }
+  const broken = {
+    memoizedState: {
+      key: 'sidebar_section_display',
+      enabled: true,
+      store: { getSnapshot() { throw new Error('boom'); }, setValue() { assert.fail('broken store'); } }
+    },
+    next: hook
+  };
+  unrelated.next = broken;
+  delete hook.memoizedState.enabled;
+  snapshot = 'corrupted';
+  store.getSnapshot = () => ({ onlyShowFirstFewConvos: { project: false } });
   kit.refreshSidebarList();
-  assert.equal(renders.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), { onlyShowFirstFewConvos: {} });
+  assert.equal(renders.length, 3);
 });
 
 test('project fold refresh reaches the 2.43 list owner without a translated navigation label (#200)', () => {
