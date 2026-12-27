@@ -399,7 +399,8 @@ test('createProxyFetcher verifies IP-only certificates against targetHost over H
   });
 
   for (const proxyUrl of [`http://127.0.0.1:${httpProxy.port}`, `socks5://127.0.0.1:${socksProxy.port}`]) {
-    const doFetch = createProxyFetcher({ proxyUrl, strictProxy: true, tlsOptions: { ca: cert } });
+    // A caller's cached DNS name must never replace the IP in certificate checks.
+    const doFetch = createProxyFetcher({ proxyUrl, strictProxy: true, tlsOptions: { ca: cert, servername: 'stale.test' } });
     const res = await doFetch(`https://${targetHost}/v1/models`, { timeoutMs: 5000 });
     assert.equal(res.status, 200);
     assert.equal(await res.text(), 'ip-ok');
@@ -458,4 +459,19 @@ test('unread TLS session tickets on a new proxied socket skip only the first has
     assert.equal(capturedHandle.hasPendingRead(), false, 'first pending-read check on new TLS socket is skipped');
   }
   assert.equal(capturedHandle.hasPendingRead(), true, 'subsequent pending-read checks still consult the underlying handle');
+});
+
+test('CONNECT and Host both use a bracketed IPv6 authority', async t => {
+  let request = '';
+  const proxy = await listenTcp(socket => {
+    socket.on('data', chunk => {
+      request += chunk;
+      if (request.includes('\r\n\r\n')) socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
+  });
+  t.after(() => proxy.close());
+  await assert.rejects(httpsRequestThroughProxy('https://[2001:db8::1]:8443/', `http://127.0.0.1:${proxy.port}`, { timeoutMs: 3000 }), /502/);
+  assert.deepEqual(request.split('\r\n').slice(0, 2), [
+    'CONNECT [2001:db8::1]:8443 HTTP/1.1', 'Host: [2001:db8::1]:8443'
+  ]);
 });
