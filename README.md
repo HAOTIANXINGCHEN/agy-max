@@ -28,7 +28,7 @@
   </p>
 </div>
 
-**v1.7.0 减少了 Max 对 Antigravity 内部界面的依赖。** Max 自带 18 个常用组件，单个插件渲染失败时，其他面板可以继续工作。升级核心后，请在插件中心选择「全部更新」。[发布说明与覆盖安装](docs/releases/v1.7.0.md#中文)
+**v1.7.1 修复了项目折叠后需要再点一次才刷新的问题。** 同时修复部分代理连接首次请求中断、IP 地址证书校验和 IPv6 连接问题。 [完整 v1.7.1 发布说明](docs/releases/v1.7.1.md#中文)
 
 Colab SSH 主机：把 Colab 当作临时 GPU 主机，使用 Google Drive 保存工作目录、检查点与结果，默认手动关机。[使用说明与换机恢复](docs/colab-workspace.md)。
 
@@ -189,6 +189,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ---
 
 ## 更新日志
+
+### v1.7.1
+
+- 在 Antigravity 2.43.1 的本地化界面中，折叠或展开项目后立即刷新，并保留其他项目的会话显示设置。
+- 修复部分代理首次请求中断的问题。通过代理访问 IP 地址时，按目标 IP 核验证书，并正确处理 IPv6 地址。
+
+[完整 v1.7.1 发布说明](docs/releases/v1.7.1.md#中文)
 
 ### v1.7.0
 

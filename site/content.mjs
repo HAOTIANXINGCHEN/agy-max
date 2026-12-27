@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.7.0 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.0.md#中文` },
+        { label: 'v1.7.1 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.1.md#中文` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,17 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.7.0',
+          version: 'v1.7.1',
           tag: '最新',
+          title: '项目折叠立即刷新，修复代理连接',
+          highlights: [
+            '在 Antigravity 2.43.1 中，折叠或展开项目后无需再点其他项目。',
+            '修复部分代理首次请求中断、目标 IP 证书校验和 IPv6 地址格式问题。'
+          ]
+        },
+        {
+          version: 'v1.7.0',
+          tag: '',
           title: '减少 Antigravity 更新对 Max 的影响',
           highlights: [
             'Max 自带 18 个常用界面组件，降低客户端更新后面板打不开的风险。',
@@ -855,7 +864,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.7.0 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.0.md#english` },
+        { label: 'Full v1.7.1 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.1.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -866,8 +875,17 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.7.0',
+          version: 'v1.7.1',
           tag: 'Latest',
+          title: 'Immediate sidebar refresh and proxy fixes',
+          highlights: [
+            'Expand or collapse a project in Antigravity 2.43.1 without an extra click.',
+            'Fixed interrupted first requests, IP certificate checks and IPv6 address formatting on proxied connections.'
+          ]
+        },
+        {
+          version: 'v1.7.0',
+          tag: '',
           title: 'Fewer disruptions when Antigravity updates',
           highlights: [
             'Max ships 18 UI components to reduce startup failures when Antigravity changes its controls.',

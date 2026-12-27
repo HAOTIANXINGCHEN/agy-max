@@ -28,7 +28,7 @@
   </p>
 </div>
 
-**v1.7.0 reduces reliance on Antigravity’s internal UI.** Max ships 18 controls and isolates plugin rendering failures so other panels can keep working. Update the core, then choose **Update all** in the Plugin Center. [Release notes and upgrade instructions](docs/releases/v1.7.0.md#english)
+**v1.7.1 refreshes project folders on the first click.** It also fixes interrupted requests on new proxy connections, certificate checks for IP addresses and IPv6 connections. [Full v1.7.1 release notes](docs/releases/v1.7.1.md#english)
 
 Colab SSH hosts: use Colab as a temporary SSH GPU host with its workspace, checkpoints and results persisted on Google Drive. Shutdown is manual by default. [Setup and runtime recovery guide (Chinese)](docs/colab-workspace.md).
 
@@ -189,6 +189,13 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.7.1
+
+- Folding or expanding a project in localized Antigravity 2.43.1 windows now refreshes the sidebar immediately and preserves other projects’ conversation display settings.
+- Fixed interruptions on the first request over some proxy connections. Max now verifies certificates against the destination IP and formats IPv6 addresses correctly.
+
+[Full v1.7.1 release notes](docs/releases/v1.7.1.md#english)
 
 ### v1.7.0
 
