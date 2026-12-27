@@ -1,8 +1,10 @@
 # 用 SSH 连接 Colab GPU
 
-在 Max 的「Colab GPU」面板启动一台机器，就能从同一台电脑上的 Codex、Claude Code、VS Code 或终端连接它。代码、命令和训练任务可以在 Colab 上运行，本机通过 SSH 操作。
+**目前仅支持在 macOS 上启动 SSH 网关。** 在 Max 的「Colab GPU」面板启动一台机器，就能从同一台电脑上的 Codex、Claude Code、VS Code 或终端连接它。代码、命令和训练任务可以在 Colab 上运行，本机通过 SSH 操作。
 
 这项功能由 **Google Colab GPU 2.0.0 或更高版本**提供。先在插件中心安装或更新该插件。使用外部 SSH 客户端时，无需安装 Max 的「SSH 服务器」插件。
+
+**从旧版升级**　先在插件中心选择「全部更新」，重启 Antigravity 后打开独立的「Colab GPU」页签。旧主机保留原有的 Drive 挂载方式。新版不再代管远端登录，也不再自动安装 Python 依赖。换机后请自行准备项目环境。
 
 ## 第一次连接
 

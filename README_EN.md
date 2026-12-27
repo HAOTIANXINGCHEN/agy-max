@@ -28,7 +28,7 @@
   </p>
 </div>
 
-**Use a Colab GPU as a remote SSH server with Max v1.7.1 and Google Colab GPU 2.0.0.** Install or update the plugin in Plugin Center, start a runtime and connect from Codex, Claude Code, VS Code or a terminal. Google Drive is optional. [Connection guide in Chinese](docs/colab-workspace.md)
+**Connect to a Colab GPU over SSH on macOS with Max v1.7.1 and Google Colab GPU 2.0.0.** Install or update the plugin in Plugin Center, start a runtime and connect from Codex, Claude Code, VS Code or a terminal. Google Drive is optional. [Connection guide in Chinese](docs/colab-workspace.md)
 
 This release also fixes delayed folder refreshes, interrupted first requests over proxies and IPv6 connections. [Release notes and upgrade instructions](docs/releases/v1.7.1.md#english)
 
@@ -192,7 +192,7 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 
 ### v1.7.1
 
-- The companion [Google Colab GPU 2.0.0 plugin](docs/colab-workspace.md) provides a fixed local SSH port, temporary passwords and public key login for use with Codex, Claude Code and other tools.
+- The companion [Google Colab GPU 2.0.0 plugin](docs/colab-workspace.md) provides a fixed local SSH port on macOS, temporary passwords and public key login for use with Codex, Claude Code and other tools.
 - Folding or expanding a project in localized Antigravity 2.43.1 windows now refreshes the sidebar immediately and preserves other projects’ conversation display settings.
 - Fixed interruptions on the first request over some proxy connections. Max now verifies certificates against the destination IP and formats IPv6 addresses correctly.
 

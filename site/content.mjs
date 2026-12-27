@@ -42,7 +42,7 @@ export const SITE_CONTENT = {
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: '顶栏内置手机连接。选装 Colab GPU 2.0.0，即可通过 SSH 在 Codex、Claude Code 或终端里操作云端 GPU。插件中心还提供文件树、用量看板和对话增强。',
+      lead: '顶栏内置手机连接。在 Mac 上选装 Colab GPU 2.0.0，即可通过 SSH 在 Codex、Claude Code 或终端里操作云端 GPU。插件中心还提供文件树、用量看板和对话增强。',
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -290,7 +290,7 @@ export const SITE_CONTENT = {
         {
           version: 'v1.7.1',
           tag: '最新',
-          title: '用 SSH 连接 Colab GPU',
+          title: '在 Mac 上用 SSH 连接 Colab GPU',
           highlights: [
             '选装 Google Colab GPU 2.0.0，在 Max 里开机，再用 Codex、Claude Code 或终端操作远端项目。Google Drive 可按需挂载。',
             '在 Antigravity 2.43.1 中，折叠或展开项目后无需再点其他项目。',
@@ -630,7 +630,7 @@ export const SITE_CONTENT = {
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: 'Mobile Link is built in. Add Colab GPU 2.0.0 to use a cloud GPU over SSH from Codex, Claude Code or your terminal. Choose file, usage and chat tools in Plugin Center.',
+      lead: 'Mobile Link is built in. On macOS, add Colab GPU 2.0.0 to use a cloud GPU over SSH from Codex, Claude Code or your terminal. Choose file, usage and chat tools in Plugin Center.',
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -878,7 +878,7 @@ export const SITE_CONTENT = {
         {
           version: 'v1.7.1',
           tag: 'Latest',
-          title: 'Connect to Colab GPUs over SSH',
+          title: 'Colab GPU over SSH on macOS',
           highlights: [
             'Install Google Colab GPU 2.0.0, start a runtime in Max and work from Codex, Claude Code or a terminal. Mount Google Drive when needed.',
             'Expand or collapse a project in Antigravity 2.43.1 without an extra click.',
