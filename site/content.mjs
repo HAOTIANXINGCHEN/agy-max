@@ -38,11 +38,11 @@ export const SITE_CONTENT = {
     themeToggleLabel: '切换浅色或深色主题',
     installNavCta: '安装',
     hero: {
-      badge: '已适配 Antigravity 2.35.1 – 2.43.0',
+      badge: '已适配 Antigravity 2.35.1 – 2.43.1',
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: '顶栏内置手机连接。首次安装只启用核心，打开插件市场即可选装工作区文件树、用量看板和对话增强等功能。',
+      lead: '顶栏内置手机连接。选装 Colab GPU 2.0.0，即可通过 SSH 在 Codex、Claude Code 或终端里操作云端 GPU。插件中心还提供文件树、用量看板和对话增强。',
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -290,8 +290,9 @@ export const SITE_CONTENT = {
         {
           version: 'v1.7.1',
           tag: '最新',
-          title: '项目折叠立即刷新，修复代理连接',
+          title: '用 SSH 连接 Colab GPU',
           highlights: [
+            '选装 Google Colab GPU 2.0.0，在 Max 里开机，再用 Codex、Claude Code 或终端操作远端项目。Google Drive 可按需挂载。',
             '在 Antigravity 2.43.1 中，折叠或展开项目后无需再点其他项目。',
             '修复部分代理首次请求中断、目标 IP 证书校验和 IPv6 地址格式问题。'
           ]
@@ -625,11 +626,11 @@ export const SITE_CONTENT = {
     themeToggleLabel: 'Toggle light or dark theme',
     installNavCta: 'Install',
     hero: {
-      badge: 'Ready for Antigravity 2.35.1 – 2.43.0',
+      badge: 'Ready for Antigravity 2.35.1 – 2.43.1',
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: 'Mobile Link is built in. A fresh install starts with the core alone. Choose a file tree, usage dashboard and chat tools from the Plugin Marketplace.',
+      lead: 'Mobile Link is built in. Add Colab GPU 2.0.0 to use a cloud GPU over SSH from Codex, Claude Code or your terminal. Choose file, usage and chat tools in Plugin Center.',
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -877,8 +878,9 @@ export const SITE_CONTENT = {
         {
           version: 'v1.7.1',
           tag: 'Latest',
-          title: 'Immediate sidebar refresh and proxy fixes',
+          title: 'Connect to Colab GPUs over SSH',
           highlights: [
+            'Install Google Colab GPU 2.0.0, start a runtime in Max and work from Codex, Claude Code or a terminal. Mount Google Drive when needed.',
             'Expand or collapse a project in Antigravity 2.43.1 without an extra click.',
             'Fixed interrupted first requests, IP certificate checks and IPv6 address formatting on proxied connections.'
           ]

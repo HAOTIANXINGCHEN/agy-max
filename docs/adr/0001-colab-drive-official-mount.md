@@ -1,4 +1,10 @@
+---
+status: partially superseded by ADR-0005
+---
+
 # Colab 主机默认用官方挂载接 Google Drive，rclone 只作高级选项
+
+> 注：本决策中「启用 Drive 时默认使用官方挂载、rclone 仅作高级选项，以及挂载过 Drive 后释放前强制刷盘卸载」继续有效；关于改为通用 SSH 网关、Drive 改为按主机可选、以及剥离 Antigravity 专属耦合的变更，详见 [0005-colab-generic-ssh-gateway.md](./0005-colab-generic-ssh-gateway.md)。
 
 Colab 运行时用完即弃，Google Drive 是 Colab 主机唯一的持久存储。默认走官方 `colab drivemount`，用户什么都不用配。代价有两个：每开一台新的运行时都要在浏览器里点一次同意（2026-12-06 实测两台 T4 都要点）；而且只能挂 Colab 登录账号自己的 Drive。rclone 加用户自己的 OAuth 客户端可以免点、也能挂任意账号，但每个用户都得先在 Google Cloud 建项目，并把应用发布为正式版（测试状态下的授权每 7 天就会失效）。agy-max 要给所有人用，所以 rclone 只作为高级选项。
 
