@@ -28,9 +28,9 @@
   </p>
 </div>
 
-**Connect to a Colab GPU over SSH on macOS with Max v1.7.1 and Google Colab GPU 2.0.0.** Install or update the plugin in Plugin Center, start a runtime and connect from Codex, Claude Code, VS Code or a terminal. Google Drive is optional. [Connection guide in Chinese](docs/colab-workspace.md)
+**Max v1.7.2 keeps the latest conversation data on screen.** Late hover previews and replies from other hosts no longer replace newer data. Linux sessions under WSLg and headless SSH connections into WSL use Linux settings.
 
-This release also fixes delayed folder refreshes, interrupted first requests over proxies and IPv6 connections. [Release notes and upgrade instructions](docs/releases/v1.7.1.md#english)
+Choose **Update all** in Plugin Center for the matching Priority and overview fixes. [Release notes and upgrade instructions](docs/releases/v1.7.2.md#english) · [Colab GPU over SSH on macOS](docs/colab-workspace.md)
 
 <p align="center">
   <img src="docs/images/en/usage-overview.png" alt="Usage overview" width="100%" />
@@ -189,6 +189,14 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.7.2
+
+- Keep confirmed data during repeated read failures and ignore late previews and replies for another conversation.
+- Separate WSLg and headless SSH sessions from the Windows client. Mobile Link rejects Windows network and device paths with mixed slashes.
+- Update Workspace & Navigation to 3.0.9 and Telemetry & Quota to 3.0.13 to remove stale sidebar controls and keep overview cards in place.
+
+[Full v1.7.2 release notes](docs/releases/v1.7.2.md#english)
 
 ### v1.7.1
 

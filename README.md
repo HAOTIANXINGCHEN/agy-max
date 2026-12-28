@@ -28,9 +28,9 @@
   </p>
 </div>
 
-**在 Mac 上用 SSH 连接 Colab GPU。** v1.7.1 配合 Google Colab GPU 2.0.0 即可使用。 在插件中心安装或更新 Colab 插件，开机后就可以用 Codex、Claude Code、VS Code 或终端连接。Google Drive 可按需挂载。[连接教程](docs/colab-workspace.md)
+**v1.7.2 修复了切换会话时新内容被旧预览覆盖的问题。** 同时连接多个宿主时，其他会话的回复不会再改写当前设置。通过无图形界面的 SSH 连接到 WSL，或使用 WSLg 运行 Linux 客户端时，Max 会使用 Linux 侧的配置。
 
-本版还修复了项目折叠后需要再点一次才刷新、代理首次请求中断和 IPv6 连接问题。[发布说明与升级指令](docs/releases/v1.7.1.md#中文)
+请在插件中心选择「全部更新」，获取配套的优先事项和概览修复。[发布说明与升级指令](docs/releases/v1.7.2.md#中文) · [在 Mac 上用 SSH 连接 Colab GPU](docs/colab-workspace.md)
 
 <p align="center">
   <img src="docs/images/usage-overview.png" alt="用量概览" width="100%" />
@@ -189,6 +189,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ---
 
 ## 更新日志
+
+### v1.7.2
+
+- 连续读取失败时保留已确认的数据，忽略迟到的预览和其他会话的回复。
+- 区分 Windows 客户端、WSLg 和无图形界面的 SSH 会话。手机连接会拒绝混用斜杠的 Windows 网络路径和设备路径。
+- 配套的工作区与会话导航 3.0.9 和统计与额度 3.0.13 会清理残留的侧栏控件，并在刷新时保留其他概览卡片的位置。
+
+[完整 v1.7.2 发布说明](docs/releases/v1.7.2.md#中文)
 
 ### v1.7.1
 
