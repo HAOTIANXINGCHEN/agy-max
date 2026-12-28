@@ -405,14 +405,17 @@ test('startNativeIntegration falls back to WSL2 CDP bridge when direct loopback 
   let bridgeClosed = false;
   let connectedEndpoint = '';
   let discoverOpts = null;
+  const env = { ANTIGRAVITY_CDP_PORT_FILE: portFile, WSL_DISTRO_NAME: 'TestDistro' };
+  let bridgeEnv;
   const stop = startNativeIntegration({
     parseSessionData: () => ({ conversationId: 'conv-wsl', turns: [], requests: [] }),
-    portFile,
+    env,
     dataDir: join(dir, 'data'),
     wsl: true,
     onStatus() {},
-    createCdpBridge: () => ({
+    createCdpBridge: options => ({
       async endpointFor(winPort) {
+        bridgeEnv = options?.env;
         assert.equal(winPort, 1);
         return { host: '127.0.0.1', port: bridgeLocalPort };
       },
@@ -444,6 +447,7 @@ test('startNativeIntegration falls back to WSL2 CDP bridge when direct loopback 
     await stop.ready;
     assert.equal(connectedEndpoint, `ws://127.0.0.1:${bridgeLocalPort}/devtools/page/win-hub-1`);
     assert.equal(discoverOpts?.preferFallback, true);
+    assert.equal(bridgeEnv, env);
   } finally {
     await stop();
     await new Promise(resolve => dummyServer.close(resolve));

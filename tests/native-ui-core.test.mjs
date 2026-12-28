@@ -114,7 +114,7 @@ function createHarness({ pathname = '/c/conv-1', nowRef = { value: 100_000 }, ho
   let kit = null;
   context.__agyModuleBus.onHook('host.ready', 'test-mod', (_value, { kit: k }) => { kit = k; });
   context.__agyModuleBus.registerConversationPanel('test-mod', { id: 'test-panel', sync() {} });
-  beforeBoot?.(context.__agyModuleBus);
+  beforeBoot?.(context.__agyModuleBus, context.__agyNativeAdapter);
   vm.runInContext(read('../lib/native-ui.js'), context);
   return { context, kit };
 }
@@ -128,9 +128,10 @@ test('renderRoot preserves foreign siblings in shared containers, yields to cont
   const remount = () => {
     const workersMount = kit.rootsGet('overview-external-workers')?.mount || null;
     const quotaMount = kit.rootsGet('overview-quota')?.mount || null;
-    kit.renderRoot('progress', container, workersMount || quotaMount || null, source, 'p', 'progress', '1');
-    kit.renderRoot('overview-external-workers', container, quotaMount || null, source, 'w', 'overview-external-workers', '1');
-    kit.renderRoot('overview-quota', container, null, source, 'q', 'overview-quota', '1');
+    const opts = { preserveSiblings: true, fullWidth: true };
+    kit.renderRoot('progress', container, workersMount || quotaMount || null, source, 'p', 'progress', '1', opts);
+    kit.renderRoot('overview-external-workers', container, quotaMount || null, source, 'w', 'overview-external-workers', '1', opts);
+    kit.renderRoot('overview-quota', container, null, source, 'q', 'overview-quota', '1', opts);
   };
   const kinds = host => host.children.map(n => n.dataset.agyPowertoolsRoot).filter(Boolean);
 
@@ -171,7 +172,10 @@ test('renderRoot preserves foreign siblings in shared containers, yields to cont
 
     // Externally reparented or detached mounts recover immediately.
     otherContainer.insertBefore(quota, null);
+    container.insertBefore(workers, null);
+    container.insertBefore(companionFooter, null);
     remount();
+    assert.equal(workers.nextSibling, companionFooter, 'a foreign anchor cannot reorder or throw in insertBefore');
     assert.deepEqual(kinds(container), ['progress', 'overview-external-workers', 'overview-quota']);
     progress.remove();
     remount();
@@ -190,6 +194,22 @@ test('renderRoot preserves foreign siblings in shared containers, yields to cont
     context.__agyPowertools?.dispose?.();
     assert.equal(container.children.filter(n => n.dataset.agyPowertoolsRoot).length, 0);
   }
+});
+
+test('legacy overview mounts respect shared content and disposed controllers cannot remount', () => {
+  const panel = createMockNode();
+  const { context, kit } = createHarness({ beforeBoot(bus, adapter) {
+    adapter.dom = { matches: (node, key) => node === panel && key === 'overviewPanel' };
+  } });
+  const render = () => kit.renderRoot('widget', panel, null, panel, 'content', 'widget');
+  render();
+  const footer = createMockNode();
+  panel.appendChild(footer);
+  render();
+  assert.equal(panel.children.at(-1), footer);
+  context.__agyPowertools.dispose();
+  render();
+  assert.deepEqual(panel.children, [footer]);
 });
 
 test('refresh ignores an empty-conversation reply when confirmed state already exists, while still honoring degraded fallback and later valid updates', async () => {
@@ -223,7 +243,7 @@ test('refresh ignores an empty-conversation reply when confirmed state already e
       return {};
     },
     beforeBoot(bus) {
-      bus.onHook('conversation.backgroundIds', 'test-mod', () => ['conv-bg-1']);
+      bus.onHook('conversation.backgroundIds', 'test-mod', () => ['conv-bg-1', '', 'conv-two-hosts', 'conv-bg-1']);
       bus.onHook('conversation.afterRefresh', 'test-mod', () => {
         refreshCount++;
         for (let i = waiters.length - 1; i >= 0; i--) {
@@ -255,7 +275,7 @@ test('refresh ignores an empty-conversation reply when confirmed state already e
     reply = { conversationId: '', turns: [], requests: [], settings: { contextRing: false } };
     bgReply = { conversationId: '', turns: [], requests: [] };
     await doRefresh();
-    assert.ok(stateReqCount >= beforeEmpty + 2, 'empty-conversation refresh must actually query host');
+    assert.equal(stateReqCount - beforeEmpty, 2, 'query each distinct conversation once');
     assert.equal(kit.options().contextRing, true);
     assert.equal(kit.currentState()?.conversationId, 'conv-two-hosts');
     assert.equal(kit.currentState()?.contextWindow?.usedTokens, 100);
@@ -269,6 +289,13 @@ test('refresh ignores an empty-conversation reply when confirmed state already e
     assert.equal(kit.options().contextRing, true);
     assert.equal(kit.currentState()?.conversationId, 'conv-two-hosts');
     assert.equal(kit.currentState()?._degraded, true);
+    await doRefresh();
+    assert.equal(kit.currentState()?.contextWindow?.usedTokens, 100, 'a second transient error must retain the last known value');
+    reply = bgReply = { conversationId: 'other', settings: { contextRing: false } };
+    await doRefresh();
+    assert.equal(kit.options().contextRing, true);
+    assert.equal(kit.currentState()?.conversationId, 'conv-two-hosts');
+    assert.equal(kit.stateForConversation('conv-bg-1')?.conversationId, 'conv-bg-1');
 
     // Later valid answers still apply normally.
     const beforeValid = stateReqCount;
@@ -284,7 +311,53 @@ test('refresh ignores an empty-conversation reply when confirmed state already e
     assert.equal(kit.options().contextRing, false);
     assert.equal(kit.currentState()?._degraded, undefined);
     assert.equal(kit.currentState()?.contextWindow?.usedTokens, 250);
+    reply = { conversationId: 'conv-two-hosts', _degraded: true, _transcriptLimit: 1048576, turns: [] };
+    await doRefresh();
+    assert.equal(kit.currentState()?._transcriptLimit, 1048576);
   } finally {
     context.__agyPowertools?.dispose?.();
   }
+});
+
+test('cold start ignores foreign settings and re-sends an unacknowledged remote revision', async t => {
+  const sent = [];
+  const { context, kit } = createHarness({
+    beforeBoot(bus, adapter) {
+      adapter.isRemoteControlConversationId = () => true;
+      adapter.ensureRemoteTrajectory = () => ({ rev: 5, data: { steps: [] } });
+    },
+    hostHandler(req) {
+      if (req.method !== 'state') return {};
+      sent.push(req.payload.remoteTrajectory?.rev);
+      return { conversationId: '', settings: { contextRing: false } };
+    }
+  });
+  t.after(() => context.__agyPowertools.dispose());
+  await new Promise(setImmediate);
+  assert.equal(kit.options().contextRing, true);
+  assert.equal(kit.stateForConversation('conv-1'), null);
+  assert.deepEqual(sent.slice(0, 2), [5, 5]);
+});
+
+test('late prefetch cannot overwrite fresher background data', async t => {
+  let navigate, background = [], prefetchId;
+  const { context, kit } = createHarness({
+    beforeBoot(bus, adapter) {
+      adapter.router = () => ({ subscribe(event, fn) { if (event === 'onBeforeNavigate') navigate = fn; } });
+      bus.onHook('conversation.backgroundIds', 'test-mod', () => background);
+    },
+    hostHandler(req) { return { conversationId: req.payload?.conversationId, turns: [], value: 'fresh' }; }
+  });
+  t.after(() => context.__agyPowertools.dispose());
+  await new Promise(setImmediate);
+  const host = context.__agyPowertoolsHost;
+  context.__agyPowertoolsHost = raw => { prefetchId = JSON.parse(raw).id; };
+  navigate({ toLocation: { pathname: '/c/next' } });
+  context.__agyPowertoolsHost = host;
+  background = ['next'];
+  await kit.refresh();
+  assert.equal(kit.stateForConversation('next')?.value, 'fresh');
+  assert.ok(context.__agyPowertoolsReceive(prefetchId, { conversationId: 'next', turns: [], value: 'old' }));
+  await new Promise(setImmediate);
+  assert.equal(kit.stateForConversation('next')?.value, 'fresh');
 });
