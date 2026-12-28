@@ -687,3 +687,45 @@ test('phone quota picks the Claude and GPT pool for Claude models like the deskt
   assert.deepEqual(names({ modelLabel: 'Gemini 4 Neon', modelId: 'MODEL_Y' }), ['Gemini:40', 'Gemini:70']);
   assert.deepEqual(names({ modelLabel: '', modelId: 'claude-opus-5-5-high' }), ['Claude and GPT:100', 'Claude and GPT:100']);
 });
+
+test('file bridge blocks mixed-slash UNC and NT object device prefixes before touching disk', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-fb-unc-'));
+  const projectDir = join(dataDir, 'proj');
+  mkdirSync(projectDir, { recursive: true });
+  writeFileSync(join(projectDir, 'ok.txt'), 'ok', 'utf8');
+  const fb = createFileBridge({
+    dataDir,
+    getProjectRoute: () => ({ kind: 'local', path: projectDir })
+  });
+  try {
+    for (const badPath of [
+      '\\\\evil.example\\share\\secret.txt',
+      '//evil.example/share/secret.txt',
+      '\\/evil.example\\share\\secret.txt',
+      '/\\evil.example/share/secret.txt',
+      '\\\\.\\pipe\\secret',
+      '\\/\\.\\pipe\\secret',
+      '\\/\\?\\UNC\\evil.example\\share\\secret.txt',
+      '/\\?\\UNC\\evil.example\\share\\secret.txt',
+      '\\??\\UNC\\evil.example\\share\\secret.txt',
+      '/??/UNC/evil.example/share/secret.txt',
+      'file://evil.example/share/secret.txt'
+    ]) {
+      await assert.rejects(
+        () => fb.read({ project: 'p1', path: badPath }),
+        /Device paths are forbidden|UNC network paths are forbidden|Remote file URI host is forbidden/,
+        `expected read rejection for ${badPath}`
+      );
+      await assert.rejects(
+        () => fb.folder({ project: 'p1', path: badPath }),
+        /Device paths are forbidden|UNC network paths are forbidden|Remote file URI host is forbidden/,
+        `expected folder rejection for ${badPath}`
+      );
+    }
+    const ok = await fb.read({ project: 'p1', path: 'ok.txt' });
+    assert.equal(ok.text, 'ok');
+  } finally {
+    fb.dispose();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
