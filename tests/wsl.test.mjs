@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import {
   appendWslEnv,
   createWslCdpBridge,
+  hasLinuxDesktopAncestor,
+  isWindowsHostedWsl,
   isWslEnvironment,
   parseWslDriveMounts,
   resolveWindowsEnvVar,
@@ -20,7 +22,7 @@ import {
   wslDistroName,
   wslPathToWindows
 } from '../lib/wsl.mjs';
-import { devToolsPortFile } from '../lib/paths.mjs';
+import { antigravityUserDataDir, devToolsPortFile } from '../lib/paths.mjs';
 import { createCredentialVault, vaultTargetFor } from '../lib/credential-vault.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
 import {
@@ -310,6 +312,10 @@ test('launcher delegates Windows shortcuts and relaunch properly in WSL2 without
   const dir = mkdtempSync(join(tmpdir(), 'agy-wsl-launcher-'));
   try {
     assert.equal(isRemoteSshEnvironment({ platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu-24.04', ANTIGRAVITY_VSCODE_HOST: '1' }, wsl: true }), false);
+    const sshIntoWsl = { WSL_DISTRO_NAME: 'Ubuntu-24.04', ANTIGRAVITY_VSCODE_HOST: '1', SSH_CONNECTION: '10.0.0.2 50000 10.0.0.3 22' };
+    assert.equal(isRemoteSshEnvironment({ platform: 'linux', env: sshIntoWsl }), true);
+    assert.equal(isRemoteSshEnvironment({ platform: 'linux', env: sshIntoWsl, wsl: true }), true);
+    assert.equal(isRemoteSshEnvironment({ platform: 'linux', env: { ...sshIntoWsl, WAYLAND_DISPLAY: 'wayland-0' } }), false);
 
     const psScripts = [];
     const cfg = configureLaunchers({
@@ -399,14 +405,17 @@ test('startNativeIntegration falls back to WSL2 CDP bridge when direct loopback 
   let bridgeClosed = false;
   let connectedEndpoint = '';
   let discoverOpts = null;
+  const env = { ANTIGRAVITY_CDP_PORT_FILE: portFile, WSL_DISTRO_NAME: 'TestDistro' };
+  let bridgeEnv;
   const stop = startNativeIntegration({
     parseSessionData: () => ({ conversationId: 'conv-wsl', turns: [], requests: [] }),
-    portFile,
+    env,
     dataDir: join(dir, 'data'),
     wsl: true,
     onStatus() {},
-    createCdpBridge: () => ({
+    createCdpBridge: options => ({
       async endpointFor(winPort) {
+        bridgeEnv = options?.env;
         assert.equal(winPort, 1);
         return { host: '127.0.0.1', port: bridgeLocalPort };
       },
@@ -438,6 +447,7 @@ test('startNativeIntegration falls back to WSL2 CDP bridge when direct loopback 
     await stop.ready;
     assert.equal(connectedEndpoint, `ws://127.0.0.1:${bridgeLocalPort}/devtools/page/win-hub-1`);
     assert.equal(discoverOpts?.preferFallback, true);
+    assert.equal(bridgeEnv, env);
   } finally {
     await stop();
     await new Promise(resolve => dummyServer.close(resolve));
@@ -776,4 +786,76 @@ test('parseWslDriveMounts ignores subdirectory 9p/drvfs mounts when locating dri
   assert.equal(drives.get('c'), '/mnt/c');
   assert.equal(drives.get('d'), '/mnt/d');
   assert.equal(drives.get('e'), '/mnt/e');
+});
+
+test('hasLinuxDesktopAncestor and isWindowsHostedWsl isolate Linux WSLg client and SSH-into-WSL sessions from Windows host', async () => {
+  const tree = { 40: ['node', 30], 30: ['language_server', 20], 20: ['antigravity', 10], 10: ['init', 1] };
+  const probe = (procs, parentPid = 40) => hasLinuxDesktopAncestor({
+    parentPid,
+    readLink: path => `/opt/Antigravity/${procs[path.split('/')[2]][0]}`,
+    readFile: path => `Name:\tx\nPPid:\t${procs[path.split('/')[2]][1]}\n`
+  });
+  assert.equal(probe(tree), true);
+  assert.equal(probe({ ...tree, 20: ['antigravity (deleted)', 10] }), true);
+  assert.equal(probe({ ...tree, 20: ['sh', 10] }), false);
+  assert.equal(hasLinuxDesktopAncestor({
+    parentPid: 40,
+    readLink() { throw new Error('denied'); },
+    readFile: path => (path.endsWith('comm') ? 'antigravity\n' : '')
+  }), true);
+  assert.equal(hasLinuxDesktopAncestor({
+    parentPid: 40,
+    readLink() { throw new Error('gone'); },
+    readFile() { throw new Error('gone'); }
+  }), false);
+
+  const guiWslEnv = { WSL_DISTRO_NAME: 'Ubuntu-24.04', DISPLAY: ':0' };
+  assert.equal(isWindowsHostedWsl({ platform: 'linux', env: guiWslEnv, desktopAncestor: () => true }), false);
+  assert.equal(isWindowsHostedWsl({ platform: 'linux', env: guiWslEnv, desktopAncestor: () => false }), true);
+  assert.equal(isWindowsHostedWsl({ platform: 'win32', env: guiWslEnv, desktopAncestor: () => false }), false);
+
+  // Headless SSH from another computer into WSL must stay away from Windows AppData, vault, and Explorer.
+  const sshIntoWsl = { WSL_DISTRO_NAME: 'Ubuntu-24.04', SSH_CONNECTION: '10.0.0.2 50000 10.0.0.3 22' };
+  assert.equal(isWindowsHostedWsl({ platform: 'linux', env: sshIntoWsl, desktopAncestor: () => false }), false);
+  assert.equal(isWindowsHostedWsl({ platform: 'linux', env: { ...sshIntoWsl, DISPLAY: ':0' }, desktopAncestor: () => false }), true);
+  assert.equal(
+    antigravityUserDataDir({
+      platform: 'linux',
+      home: '/home/dev',
+      env: sshIntoWsl,
+      resolveWslAppData: () => '/mnt/c/Users/dev/AppData/Roaming'
+    }),
+    '/home/dev/.config/Antigravity'
+  );
+  assert.equal(
+    devToolsPortFile({
+      platform: 'linux',
+      home: '/home/dev',
+      env: sshIntoWsl,
+      resolveWslAppData: () => '/mnt/c/Users/dev/AppData/Roaming'
+    }),
+    '/home/dev/.config/Antigravity/DevToolsActivePort'
+  );
+
+  const sshVault = createCredentialVault({ platform: 'linux', home: '/home/dev', env: sshIntoWsl });
+  assert.equal(sshVault.backend, 'linux-secret-service');
+  const winWslVault = createCredentialVault({ platform: 'linux', home: '/home/dev', env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' } });
+  assert.equal(winWslVault.backend, 'wsl-wincred');
+
+  const spawned = [];
+  await openLocalFile('file:///home/dev/notes.md', {
+    action: 'reveal',
+    platform: 'linux',
+    env: sshIntoWsl,
+    spawnProcess(cmd, args) {
+      spawned.push({ cmd, args });
+      const child = new EventEmitter();
+      child.unref = () => {};
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    },
+    exists: p => p === '/home/dev/notes.md',
+    stat: () => ({ isDirectory: () => false })
+  });
+  assert.deepEqual(spawned, [{ cmd: 'xdg-open', args: ['/home/dev'] }]);
 });

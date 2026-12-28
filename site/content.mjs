@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.7.1 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.1.md#中文` },
+        { label: 'v1.7.2 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.2.md#中文` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.7.1',
+          version: 'v1.7.2',
           tag: '最新',
+          title: '切换会话时保留最新内容',
+          highlights: [
+            '连续读取失败时保留上次确认的数据，迟到的预览不会覆盖新内容。',
+            'WSLg 和无图形界面的 SSH 会话使用 Linux 配置。手机连接会拒绝混用斜杠的 Windows 网络路径和设备路径。',
+            '在插件中心选择「全部更新」，清理残留的侧栏控件，让概览卡片在刷新时保持原位。'
+          ]
+        },
+        {
+          version: 'v1.7.1',
+          tag: '',
           title: '在 Mac 上用 SSH 连接 Colab GPU',
           highlights: [
             '选装 Google Colab GPU 2.0.0，在 Max 里开机，再用 Codex、Claude Code 或终端操作远端项目。Google Drive 可按需挂载。',
@@ -865,7 +875,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.7.1 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.1.md#english` },
+        { label: 'Full v1.7.2 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.2.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -876,8 +886,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.7.1',
+          version: 'v1.7.2',
           tag: 'Latest',
+          title: 'Keep the latest conversation data in view',
+          highlights: [
+            'Late previews no longer replace fresh data. Repeated read failures keep the last confirmed result on screen.',
+            'WSLg and headless SSH sessions into WSL use Linux settings. Mobile Link rejects Windows network and device paths with mixed slashes.',
+            'Choose Update all in Plugin Center to clear stale sidebar controls and keep overview cards in place.'
+          ]
+        },
+        {
+          version: 'v1.7.1',
+          tag: '',
           title: 'Colab GPU over SSH on macOS',
           highlights: [
             'Install Google Colab GPU 2.0.0, start a runtime in Max and work from Codex, Claude Code or a terminal. Mount Google Drive when needed.',
