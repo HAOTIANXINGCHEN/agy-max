@@ -30,7 +30,7 @@
 
 **Max v1.7.2 keeps the latest conversation data on screen.** Late hover previews and replies from other hosts no longer replace newer data. Linux sessions under WSLg and headless SSH connections into WSL use Linux settings.
 
-Choose **Update all** in Plugin Center for the matching Priority and overview fixes. [Release notes and upgrade instructions](docs/releases/v1.7.2.md#english) · [Colab GPU over SSH on macOS](docs/colab-workspace.md)
+Choose **Update all** in Plugin Center for the matching Priority and overview fixes. [Release notes and upgrade instructions](docs/releases/v1.7.2.md#english) | [Colab GPU over SSH on macOS](docs/colab-workspace.md)
 
 <p align="center">
   <img src="docs/images/en/usage-overview.png" alt="Usage overview" width="100%" />

@@ -30,7 +30,7 @@
 
 **v1.7.2 修复了切换会话时新内容被旧预览覆盖的问题。** 同时连接多个宿主时，其他会话的回复不会再改写当前设置。通过无图形界面的 SSH 连接到 WSL，或使用 WSLg 运行 Linux 客户端时，Max 会使用 Linux 侧的配置。
 
-请在插件中心选择「全部更新」，获取配套的优先事项和概览修复。[发布说明与升级指令](docs/releases/v1.7.2.md#中文) · [在 Mac 上用 SSH 连接 Colab GPU](docs/colab-workspace.md)
+请在插件中心选择「全部更新」，获取配套的优先事项和概览修复。[发布说明与升级指令](docs/releases/v1.7.2.md#中文) | [在 Mac 上用 SSH 连接 Colab GPU](docs/colab-workspace.md)
 
 <p align="center">
   <img src="docs/images/usage-overview.png" alt="用量概览" width="100%" />
