@@ -39,6 +39,34 @@ test('extractTranscriptGoal keeps pasted-text refs but drops the truncated paste
   assert.equal(plain.text, '修好测试');
 });
 
+test('extractTranscriptGoal survives truncated </USER_REQUEST>, document appendices, and spaceless CJK /goal', () => {
+  const truncatedDoc = [
+    '<USER_REQUEST>',
+    '/goal这个项目之前做过了，按 [Document #1: 第5章.docx] 跑第一轮实验',
+    '',
+    '---',
+    '[Document: 第5章.docx | DOCX | 182.7 KiB -> Lossless local index (1,904 chars, 78 lines)]',
+    '- Full extracted Markdown: `/tmp/document.md`',
+    '<truncated 9509 bytes>',
+    '</GOAL>',
+    'Work thoroughly until every requirement of this goal is fulfilled. Include <!-- GOAL_COMPLETE --> only when satisfied.',
+    'Cache Keep-Alive Hint: ...',
+    '</ADDITIONAL_METADATA>'
+  ].join('\n');
+  const txDoc = extractTranscriptGoal([{ step_index: 3, type: 'USER_INPUT', content: truncatedDoc }]);
+  assert.equal(txDoc?.status, 'active');
+  assert.equal(txDoc?.stepIndex, 3);
+  assert.equal(txDoc?.text, '这个项目之前做过了，按 [Document #1: 第5章.docx] 跑第一轮实验');
+
+  const truncatedPlain = '<USER_REQUEST>\n/goal 完成重构并验证性能指标<truncated 5120 bytes>\n</GOAL>\n</ADDITIONAL_METADATA>';
+  const txPlain = extractTranscriptGoal([{ step_index: 5, type: 'USER_INPUT', content: truncatedPlain }]);
+  assert.equal(txPlain?.status, 'active');
+  assert.equal(txPlain?.text, '完成重构并验证性能指标');
+
+  assert.equal(extractTranscriptGoal([{ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/goals 查看目标列表\n</USER_REQUEST>' }]), null);
+  assert.equal(extractTranscriptGoal([{ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/goal-check 检查一下\n</USER_REQUEST>' }]), null);
+});
+
 test('createGoalsStore and resolveConversationGoal support live edits, pause/resume elapsed time, and clearing native goals', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-goals-'));
   try {
