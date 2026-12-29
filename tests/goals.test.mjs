@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { extractTranscriptGoal, resolveConversationGoal, findGoalInterruption, syncConversationGoal, createGoalsStore } from '../lib/goals.mjs';
+import { parseSessionData } from '../lib/session-parser.mjs';
+import { parseRemoteTrajectorySession } from '../lib/remote-trajectory.mjs';
 
 test('extractTranscriptGoal tracks /goal activation, completion, and cancellation markers', () => {
   const activeSteps = [
@@ -270,5 +273,513 @@ test('goals.save floors activeAfterStepIndex with currentStepIndex so historical
     assert.equal(resaved.activeAfterStepIndex, 12);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('syncConversationGoal does not auto-pause while background tasks, timers, subagents, or continuation states are active', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-goals-bg-'));
+  try {
+    const store = createGoalsStore(dir);
+    const txGoal = {
+      text: '跑完四组消融实验并汇报结果',
+      status: 'active',
+      stepIndex: 3,
+      startedAtMs: 1000,
+      updatedAtMs: 1000,
+      completedStepIndex: null
+    };
+
+    // 1. Background task / timer active (status=1, notFullyIdle=true, backgroundTaskCount=2) stays active even after a transient error
+    const bgWithError = syncConversationGoal('conv-bg', txGoal, store, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 210, status: 'error', completedAtMs: 9000 }],
+      executions: [{ index: 0, terminationReason: 1, stepIndex: 205 }],
+      execution: {
+        conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 210,
+        terminationReason: 1, notFullyIdle: true, backgroundTaskCount: 2
+      },
+      now: 10000
+    });
+    assert.equal(bgWithError.status, 'active');
+    assert.equal(store.get('conv-bg'), null);
+
+    // 2. Waiting on approval, subagents, inFlightStep, or EARLY_CONTINUE/CHAINED (7/12) never pauses
+    for (const execution of [
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 0, backgroundTaskCount: 1 },
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 0, live: { inFlightStep: true } },
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 0, notFullyIdle: false, live: { inFlightStep: true } },
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 4, waitingStepsCount: 1 },
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 4, hasRunningSubagents: true },
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 7 },
+      { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 12 }
+    ]) {
+      assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+        turns: [{ stepIndexStart: 3, stepIndexEnd: 20, status: 'stopped', completedAtMs: 5000 }],
+        execution
+      }), null);
+    }
+
+    // 3. Daemon-only background task (notFullyIdle omitted) DOES still auto-pause on fatal error (terminationReason=1)
+    // and does NOT suppress errors when terminationReason=4 (normal completion)
+    assert.ok(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 20, status: 'error', completedAtMs: 5000 }],
+      execution: { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 1, backgroundTaskCount: 1 }
+    }));
+    assert.ok(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 20, status: 'error', completedAtMs: 5000 }],
+      executions: [{ index: 0, terminationReason: 1, stepIndex: 12 }],
+      execution: { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 20, terminationReason: 4, backgroundTaskCount: 1 }
+    }));
+
+    // 3b. Transient error in executions stays active across scrolled SYSTEM_MESSAGE wakeup, steering turn, and clean recovery
+    assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 211, status: 'running' }],
+      executions: [{ index: 0, terminationReason: 1, stepIndex: 205 }],
+      execution: { conversationId: 'conv-bg', status: 2, turnStartStepIndex: 211, isSystemTurn: true, notFullyIdle: true, backgroundTaskCount: 1 },
+      conversationId: 'conv-bg'
+    }), null);
+    assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [
+        { stepIndexStart: 3, stepIndexEnd: 210, status: 'stopped', inferredStop: true },
+        { stepIndexStart: 211, stepIndexEnd: 212, status: 'running' }
+      ],
+      executions: [{ index: 0, terminationReason: 1, stepIndex: 205 }],
+      execution: { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 211, userTurnStartStepIndex: 211, terminationReason: 4, notFullyIdle: true, backgroundTaskCount: 1 },
+      conversationId: 'conv-bg'
+    }), null);
+    // Turn 1 transient error + Turn 2 steering while background work is active (or recovered by later healthy execution) stays active
+    assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [
+        { stepIndexStart: 3, stepIndexEnd: 210, status: 'error', completedAtMs: 9000 },
+        { stepIndexStart: 211, stepIndexEnd: 212, status: 'running' }
+      ],
+      executions: [{ index: 0, terminationReason: 1, stepIndex: 210 }],
+      execution: { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 211, userTurnStartStepIndex: 211, terminationReason: 4, notFullyIdle: true, backgroundTaskCount: 1 },
+      conversationId: 'conv-bg'
+    }), null);
+    assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [
+        { stepIndexStart: 3, stepIndexEnd: 210, status: 'error', completedAtMs: 9000 },
+        { stepIndexStart: 211, stepIndexEnd: 215, status: 'complete', completedAtMs: 12000 }
+      ],
+      executions: [
+        { index: 0, terminationReason: 1, stepIndex: 210 },
+        { index: 1, terminationReason: 4, stepIndex: 215 }
+      ],
+      execution: { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 211, lastStepIndex: 215, terminationReason: 4 },
+      conversationId: 'conv-bg'
+    }), null);
+    assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 212, status: 'complete', completedAtMs: 11000 }],
+      executions: [
+        { index: 0, terminationReason: 1, stepIndex: 205 },
+        { index: 1, terminationReason: 4, stepIndex: 212 }
+      ],
+      execution: { conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 212, terminationReason: 4 },
+      conversationId: 'conv-bg'
+    }), null);
+
+    // Rollback/edit where an abandoned earlier branch had a higher healthy stepIndex must NOT mask a later lower-step error
+    assert.deepEqual(findGoalInterruption({ status: 'active', stepIndex: 0, activeAfterStepIndex: -1 }, {
+      turns: [{ stepIndexStart: 0, stepIndexEnd: 7, status: 'complete', completedAtMs: 5000 }],
+      executions: [
+        { index: 0, terminationReason: 4, stepIndex: 10 },
+        { index: 1, terminationReason: 1, stepIndex: 6 }
+      ],
+      execution: null,
+      conversationId: 'conv-rollback'
+    }), { reason: 'error', stepIndex: 6, atMs: null });
+
+    // 3c. Cross-conversation execution must be ignored (neither falsely pausing nor suppressing errors)
+    assert.equal(syncConversationGoal('conv-a', txGoal, store, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 5, status: 'running' }],
+      execution: { conversationId: 'conv-b', status: 1, turnStartStepIndex: 10, lastStepIndex: 20, terminationReason: 2 },
+      now: 11500
+    }).status, 'active');
+    assert.ok(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 5, status: 'error', completedAtMs: 4000 }],
+      execution: { conversationId: 'conv-b', status: 2, turnStartStepIndex: 1, lastStepIndex: 2 },
+      conversationId: 'conv-a'
+    }));
+
+    // 4. Explicit user cancel (terminationReason=2) STILL auto-pauses even while a background task is running
+    const userCancelled = syncConversationGoal('conv-bg', txGoal, store, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 210, status: 'stopped', completedAtMs: 12000 }],
+      execution: {
+        conversationId: 'conv-bg', status: 1, turnStartStepIndex: 3, lastStepIndex: 210,
+        terminationReason: 2, notFullyIdle: true, backgroundTaskCount: 2
+      },
+      now: 12500
+    });
+    assert.equal(userCancelled.status, 'paused');
+    assert.equal(userCancelled.pausedElapsedMs, 11000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseSessionData + syncConversationGoal keeps /goal active across steering messages, partial snapshots, and silent stale background tasks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-goals-e2e-'));
+  try {
+    mkdirSync(join(root, 'conversations'), { recursive: true });
+    const store = createGoalsStore(join(root, 'plugin-data'));
+
+    // A. Mid-turn steering message while a background task was running (no persisted USER_CANCELED)
+    const steerLogs = join(root, 'brain', 'conv-steer', '.system_generated', 'logs');
+    mkdirSync(steerLogs, { recursive: true });
+    writeFileSync(join(steerLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 跑完实验\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:10Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py' } }] }),
+      JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: '2026-12-30T01:00:20Z', content: 'Tool is running as a background task' }),
+      JSON.stringify({ step_index: 3, type: 'USER_INPUT', created_at: '2026-12-30T01:01:00Z', content: '<USER_REQUEST>\n只在本地跑\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:01:05Z', content: '收到，本地继续运行。' })
+    ].join('\n') + '\n');
+    const parsedSteer = parseSessionData('conv-steer', { includeSessions: false, appDataDir: root, cache: false });
+    assert.equal(parsedSteer.turns[0].inferredStop, true);
+    const goalSteer = syncConversationGoal('conv-steer', parsedSteer.transcriptGoal, store, {
+      turns: parsedSteer.turns,
+      executions: parsedSteer.executions,
+      execution: { conversationId: 'conv-steer', status: 1, turnStartStepIndex: 3, lastStepIndex: 4, terminationReason: 4, notFullyIdle: true, backgroundTaskCount: 1 },
+      now: Date.parse('2026-12-30T01:02:00Z')
+    });
+    assert.equal(goalSteer.status, 'active');
+    assert.equal(store.get('conv-steer'), null);
+
+    // B. Partial execution snapshot (status=1, contextUsage only, no turnStartStepIndex) must not mark a running turn stopped
+    const partialLogs = join(root, 'brain', 'conv-partial', '.system_generated', 'logs');
+    mkdirSync(partialLogs, { recursive: true });
+    writeFileSync(join(partialLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 后台训练\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py' } }] })
+    ].join('\n') + '\n');
+    const parsedPartial = parseSessionData('conv-partial', {
+      includeSessions: false,
+      appDataDir: root,
+      cache: false,
+      execution: { conversationId: 'conv-partial', status: 1, contextUsage: { estimatedTokensUsed: 1000, maxContextTokens: 100000 } }
+    });
+    assert.equal(parsedPartial.turns[0].status, 'running');
+    assert.equal(syncConversationGoal('conv-partial', parsedPartial.transcriptGoal, store, {
+      turns: parsedPartial.turns,
+      executions: parsedPartial.executions,
+      execution: { conversationId: 'conv-partial', status: 1, contextUsage: { estimatedTokensUsed: 1000, maxContextTokens: 100000 } }
+    }).status, 'active');
+
+    // C. Silent background task running >10m (stale db with pending GENERIC RUNNING step, no assistantPreview)
+    // sets inferredStop and does not auto-pause /goal; a >10m crash WITHOUT a pending background task DOES pause /goal.
+    const staleLogs = join(root, 'brain', 'conv-stale-bg', '.system_generated', 'logs');
+    mkdirSync(staleLogs, { recursive: true });
+    const staleTx = join(staleLogs, 'transcript.jsonl');
+    const staleDbPath = join(root, 'conversations', 'conv-stale-bg.db');
+    writeFileSync(staleTx, [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 长训练任务\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py' } }] }),
+      JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: '2026-12-30T01:00:06Z', content: 'Created At: 2026-12-30T01:00:06+08:00\nTool is running as a background task' })
+    ].join('\n') + '\n');
+    const db = new DatabaseSync(staleDbPath);
+    db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);');
+    db.close();
+    const oldTime = new Date(Date.now() - 15 * 60 * 1000);
+    utimesSync(staleTx, oldTime, oldTime);
+    utimesSync(staleDbPath, oldTime, oldTime);
+    const parsedStale = parseSessionData('conv-stale-bg', { includeSessions: false, appDataDir: root, cache: false });
+    assert.equal(parsedStale.turns[0].status, 'stopped');
+    assert.equal(parsedStale.turns[0].inferredStop, true);
+    assert.equal(syncConversationGoal('conv-stale-bg', parsedStale.transcriptGoal, store, {
+      turns: parsedStale.turns,
+      executions: parsedStale.executions
+    }).status, 'active');
+
+    // Local transcript schedule/invoke_subagent/run_workflow without step.tool_name on GENERIC still counts as pending bg (>10m stays active)
+    const schedLogs = join(root, 'brain', 'conv-stale-sched', '.system_generated', 'logs');
+    mkdirSync(schedLogs, { recursive: true });
+    const schedTx = join(schedLogs, 'transcript.jsonl');
+    const schedDbPath = join(root, 'conversations', 'conv-stale-sched.db');
+    writeFileSync(schedTx, [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 本地定时任务\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'schedule', args: { DurationSeconds: 900 } }] }),
+      JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: '2026-12-30T01:00:06Z', content: 'Created At: 2026-12-30T01:00:06+08:00\nScheduled timer for 900s' })
+    ].join('\n') + '\n');
+    const schedDb = new DatabaseSync(schedDbPath);
+    schedDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);');
+    schedDb.close();
+    utimesSync(schedTx, oldTime, oldTime);
+    utimesSync(schedDbPath, oldTime, oldTime);
+    const parsedSched = parseSessionData('conv-stale-sched', { includeSessions: false, appDataDir: root, cache: false });
+    assert.equal(parsedSched.turns[0].status, 'stopped');
+    assert.equal(parsedSched.turns[0].inferredStop, true);
+    assert.equal(syncConversationGoal('conv-stale-sched', parsedSched.transcriptGoal, store, {
+      turns: parsedSched.turns,
+      executions: parsedSched.executions
+    }).status, 'active');
+
+    const crashLogs = join(root, 'brain', 'conv-stale-crash', '.system_generated', 'logs');
+    mkdirSync(crashLogs, { recursive: true });
+    const crashTx = join(crashLogs, 'transcript.jsonl');
+    const crashDbPath = join(root, 'conversations', 'conv-stale-crash.db');
+    writeFileSync(crashTx, [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 无后台崩溃任务\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'read_file', args: { Path: 'a.js' } }] })
+    ].join('\n') + '\n');
+    const crashDb = new DatabaseSync(crashDbPath);
+    crashDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);');
+    crashDb.close();
+    utimesSync(crashTx, oldTime, oldTime);
+    utimesSync(crashDbPath, oldTime, oldTime);
+    const parsedCrash = parseSessionData('conv-stale-crash', { includeSessions: false, appDataDir: root, cache: false });
+    assert.equal(parsedCrash.turns[0].status, 'stopped');
+    assert.equal(parsedCrash.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('conv-stale-crash', parsedCrash.transcriptGoal, store, {
+      turns: parsedCrash.turns,
+      executions: parsedCrash.executions
+    }).status, 'paused');
+
+    // Stale >10m crash where a foreground tool was RUNNING (not a background task), or a background task already completed (even out-of-order), DOES pause /goal
+    for (const [id, extraSteps] of [
+      ['conv-stale-fg-run', [
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: '2026-12-30T01:00:06Z', content: 'Created At: 2026-12-30T01:00:06+08:00\nReading file...' })
+      ]],
+      ['conv-stale-bg-done', [
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'RUNNING', created_at: '2026-12-30T01:00:06Z', content: 'Created At: 2026-12-30T01:00:06+08:00\nTool is running as a background task' }),
+        JSON.stringify({ step_index: 3, type: 'GENERIC', status: 'DONE', created_at: '2026-12-30T01:00:07Z', content: 'Created At: 2026-12-30T01:00:07+08:00\nCompleted At: 2026-12-30T01:00:08+08:00\nOK' }),
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-30T01:00:06Z', content: 'Created At: 2026-12-30T01:00:06+08:00\nCompleted At: 2026-12-30T01:01:00+08:00\nDone' })
+      ]]
+    ]) {
+      const ldir = join(root, 'brain', id, '.system_generated', 'logs');
+      mkdirSync(ldir, { recursive: true });
+      const ltx = join(ldir, 'transcript.jsonl');
+      const ldbPath = join(root, 'conversations', `${id}.db`);
+      writeFileSync(ltx, [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 崩溃检测\n</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }] }),
+        ...extraSteps
+      ].join('\n') + '\n');
+      const ldb = new DatabaseSync(ldbPath);
+      ldb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);');
+      ldb.close();
+      utimesSync(ltx, oldTime, oldTime);
+      utimesSync(ldbPath, oldTime, oldTime);
+      const parsed = parseSessionData(id, { includeSessions: false, appDataDir: root, cache: false });
+      assert.equal(parsed.turns[0].status, 'stopped', id);
+      assert.equal(parsed.turns[0].inferredStop, undefined, id);
+      assert.equal(syncConversationGoal(id, parsed.transcriptGoal, store, {
+        turns: parsed.turns,
+        executions: parsed.executions
+      }).status, 'paused', id);
+    }
+
+    // D. SQLite E2E: transient error written to executor_metadata then recovered by background wakeup stays active
+    const recLogs = join(root, 'brain', 'conv-rec', '.system_generated', 'logs');
+    mkdirSync(recLogs, { recursive: true });
+    writeFileSync(join(recLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 恢复实验\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py' } }] }),
+      JSON.stringify({ step_index: 2, type: 'ERROR_MESSAGE', created_at: '2026-12-30T01:00:10Z', content: 'transient EOF' }),
+      JSON.stringify({ step_index: 3, type: 'SYSTEM_MESSAGE', created_at: '2026-12-30T01:00:20Z', content: 'task finished' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:25Z', content: '训练完成，继续下一步。' })
+    ].join('\n') + '\n');
+    const recDb = new DatabaseSync(join(root, 'conversations', 'conv-rec.db'));
+    recDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);');
+    // field 1 terminationReason=1, field 3 stepIndex=2; then field 1 terminationReason=4, field 3 stepIndex=4
+    recDb.prepare('INSERT INTO executor_metadata VALUES (?, ?)').run(0, Buffer.from([0x08, 0x01, 0x18, 0x02]));
+    recDb.prepare('INSERT INTO executor_metadata VALUES (?, ?)').run(1, Buffer.from([0x08, 0x04, 0x18, 0x04]));
+    recDb.close();
+    const parsedRec = parseSessionData('conv-rec', { includeSessions: false, appDataDir: root, cache: false });
+    assert.equal(parsedRec.turns[0].status, 'complete');
+    assert.equal(syncConversationGoal('conv-rec', parsedRec.transcriptGoal, store, {
+      turns: parsedRec.turns,
+      executions: parsedRec.executions,
+      execution: { conversationId: 'conv-rec', status: 1, turnStartStepIndex: 0, lastStepIndex: 4, terminationReason: 4 }
+    }).status, 'active');
+
+    // E. Explicit cancel on a switched-away background-task tab (summary-only snapshot with status=1, terminationReason=2, notFullyIdle=true) pauses /goal
+    const cancelBgLogs = join(root, 'brain', 'conv-cancel-bg', '.system_generated', 'logs');
+    mkdirSync(cancelBgLogs, { recursive: true });
+    writeFileSync(join(cancelBgLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 后台取消测试\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py' } }] })
+    ].join('\n') + '\n');
+    const cancelBgExec = { conversationId: 'conv-cancel-bg', status: 1, terminationReason: 2, notFullyIdle: true, backgroundTaskCount: 1 };
+    const parsedCancelBg = parseSessionData('conv-cancel-bg', { includeSessions: false, appDataDir: root, cache: false, execution: cancelBgExec });
+    assert.equal(parsedCancelBg.turns[0].status, 'stopped');
+    assert.equal(parsedCancelBg.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('conv-cancel-bg', parsedCancelBg.transcriptGoal, store, {
+      turns: parsedCancelBg.turns,
+      executions: parsedCancelBg.executions,
+      execution: cancelBgExec
+    }).status, 'paused');
+
+    // E2. Switched-away yielded background task whose last step was text-only PLANNER_RESPONSE (turns[0].status==='complete')
+    // explicitly canceled with summary-only snapshot (no lastStepIndex/turnStartStepIndex) still pauses /goal
+    const cancelTextLogs = join(root, 'brain', 'conv-cancel-text', '.system_generated', 'logs');
+    mkdirSync(cancelTextLogs, { recursive: true });
+    writeFileSync(join(cancelTextLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 后台文本汇报取消\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '训练已在后台跑着，结束后马上汇报。' })
+    ].join('\n') + '\n');
+    const cancelTextExec = { conversationId: 'conv-cancel-text', status: 1, terminationReason: 2, notFullyIdle: true, backgroundTaskCount: 1 };
+    const parsedCancelText = parseSessionData('conv-cancel-text', { includeSessions: false, appDataDir: root, cache: false, execution: cancelTextExec });
+    assert.equal(parsedCancelText.turns[0].status, 'stopped');
+    assert.equal(parsedCancelText.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('conv-cancel-text', parsedCancelText.transcriptGoal, store, {
+      turns: parsedCancelText.turns,
+      executions: parsedCancelText.executions,
+      execution: cancelTextExec
+    }).status, 'paused');
+    // Direct findGoalInterruption fallback when turns still show complete and execution is summary-only explicit cancel
+    assert.ok(findGoalInterruption({ status: 'active', stepIndex: 0, activeAfterStepIndex: -1 }, {
+      turns: [{ stepIndexStart: 0, stepIndexEnd: 1, status: 'complete', completedAtMs: 2000 }],
+      execution: cancelTextExec,
+      conversationId: 'conv-cancel-text'
+    }));
+
+    // E3. Lagging execution snapshot from an older canceled Turn 1 (turnStartStepIndex: 0, lastStepIndex: 5)
+    // must NOT overwrite a newly resumed & completed Turn 2 (stepIndexStart: 6..7)
+    const staleExecLogs = join(root, 'brain', 'conv-stale-exec', '.system_generated', 'logs');
+    mkdirSync(staleExecLogs, { recursive: true });
+    writeFileSync(join(staleExecLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-30T01:00:00Z', content: '<USER_REQUEST>\n/goal 恢复后防滞后取消\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:00:05Z', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }] }),
+      JSON.stringify({ step_index: 6, type: 'USER_INPUT', created_at: '2026-12-30T01:02:00Z', content: '<USER_REQUEST>\n继续推进当前目标\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 7, type: 'PLANNER_RESPONSE', created_at: '2026-12-30T01:02:05Z', content: '已完成本步。' })
+    ].join('\n') + '\n');
+    store.setStatus('conv-stale-exec', 'active', { fallbackText: '恢复后防滞后取消', sourceStepIndex: 0, currentStepIndex: 5, now: Date.parse('2026-12-30T01:01:50Z') });
+    const laggingExec = { conversationId: 'conv-stale-exec', status: 1, turnStartStepIndex: 0, lastStepIndex: 5, terminationReason: 2 };
+    const parsedLagging = parseSessionData('conv-stale-exec', { includeSessions: false, appDataDir: root, cache: false, execution: laggingExec });
+    assert.equal(parsedLagging.turns[1].status, 'complete');
+    assert.equal(syncConversationGoal('conv-stale-exec', parsedLagging.transcriptGoal, store, {
+      turns: parsedLagging.turns,
+      executions: parsedLagging.executions,
+      execution: laggingExec,
+      now: Date.parse('2026-12-30T01:02:10Z')
+    }).status, 'active');
+
+    // F. Remote Control (rc~... without DB executions): canceled PLANNER_RESPONSE (with or without partial text, single or multi-turn),
+    // canceled foreground tool step, and ERROR PLANNER_RESPONSE pause /goal; killed background task + normal steering stay active
+    const rcCancelled = parseRemoteTrajectorySession('rc~dev~cancel1', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 远程任务' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 6, createdMs: 2000, completedMs: 3000, content: '', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] },
+        { stepIndex: 2, type: 'USER_INPUT', status: 3, createdMs: 4000, content: '换个方向' },
+        { stepIndex: 3, type: 'PLANNER_RESPONSE', status: 3, createdMs: 5000, completedMs: 6000, content: '好的。' }
+      ]
+    });
+    assert.equal(rcCancelled.turns[0].status, 'stopped');
+    assert.equal(rcCancelled.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('rc~dev~cancel1', rcCancelled.transcriptGoal, store, {
+      turns: rcCancelled.turns,
+      executions: rcCancelled.executions,
+      now: 7000
+    }).status, 'paused');
+
+    const rcPartialCancel = parseRemoteTrajectorySession('rc~dev~partial-cancel', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 远程流式中断' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 6, createdMs: 2000, completedMs: 3000, content: '已经写了一半但被用户点停止...' }
+      ]
+    });
+    assert.equal(rcPartialCancel.turns[0].status, 'stopped');
+    assert.equal(rcPartialCancel.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('rc~dev~partial-cancel', rcPartialCancel.transcriptGoal, store, {
+      turns: rcPartialCancel.turns, executions: rcPartialCancel.executions, now: 4000
+    }).status, 'paused');
+
+    const rcSingleCancel = parseRemoteTrajectorySession('rc~dev~single-cancel', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 远程单轮取消' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 6, createdMs: 2000, completedMs: 3000, content: '', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] }
+      ]
+    });
+    assert.equal(rcSingleCancel.turns[0].status, 'stopped');
+    assert.equal(rcSingleCancel.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('rc~dev~single-cancel', rcSingleCancel.transcriptGoal, store, {
+      turns: rcSingleCancel.turns, executions: rcSingleCancel.executions, now: 4000
+    }).status, 'paused');
+
+    const rcFgToolCancel = parseRemoteTrajectorySession('rc~dev~fg-tool-cancel', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 前台工具中断' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 3, createdMs: 2000, completedMs: 2500, content: '', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] },
+        { stepIndex: 2, type: 'GENERIC', status: 6, toolCallId: 't1', toolName: 'run_command', createdMs: 2600, content: 'Running pytest...' },
+        { stepIndex: 3, type: 'USER_INPUT', status: 3, createdMs: 4000, content: '换条命令' },
+        { stepIndex: 4, type: 'PLANNER_RESPONSE', status: 3, createdMs: 5000, completedMs: 6000, content: '好的。' }
+      ]
+    });
+    assert.equal(rcFgToolCancel.turns[0].status, 'stopped');
+    assert.equal(rcFgToolCancel.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('rc~dev~fg-tool-cancel', rcFgToolCancel.transcriptGoal, store, {
+      turns: rcFgToolCancel.turns, executions: rcFgToolCancel.executions, now: 7000
+    }).status, 'paused');
+
+    const rcSingleFgCancel = parseRemoteTrajectorySession('rc~dev~single-fg-cancel', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 单轮前台工具中断' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 3, createdMs: 2000, completedMs: 2500, content: '', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] },
+        { stepIndex: 2, type: 'GENERIC', status: 6, toolCallId: 't1', toolName: 'run_command', createdMs: 2600, content: 'Running pytest...' }
+      ]
+    });
+    assert.equal(rcSingleFgCancel.turns[0].status, 'stopped');
+    assert.equal(rcSingleFgCancel.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('rc~dev~single-fg-cancel', rcSingleFgCancel.transcriptGoal, store, {
+      turns: rcSingleFgCancel.turns, executions: rcSingleFgCancel.executions, now: 7000
+    }).status, 'paused');
+
+    // Mounted RC foreground tool cancel with proto-default terminationReason=0 (both without and with pre-tool text) still pauses /goal
+    const rcMountedFgCancel = parseRemoteTrajectorySession('rc~dev~mounted-fg-cancel', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 挂载态前台工具中断' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 3, createdMs: 2000, completedMs: 2500, content: '先跑一下测试', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] },
+        { stepIndex: 2, type: 'GENERIC', status: 6, toolCallId: 't1', toolName: 'run_command', createdMs: 2600, content: 'Running pytest...' }
+      ]
+    }, { execution: { conversationId: 'rc~dev~mounted-fg-cancel', status: 1, turnStartStepIndex: 0, lastStepIndex: 2, terminationReason: 0 } });
+    assert.equal(rcMountedFgCancel.turns[0].status, 'stopped');
+    assert.equal(rcMountedFgCancel.turns[0].inferredStop, undefined);
+    assert.equal(syncConversationGoal('rc~dev~mounted-fg-cancel', rcMountedFgCancel.transcriptGoal, store, {
+      turns: rcMountedFgCancel.turns,
+      executions: rcMountedFgCancel.executions,
+      execution: { conversationId: 'rc~dev~mounted-fg-cancel', status: 1, turnStartStepIndex: 0, lastStepIndex: 2, terminationReason: 0 },
+      now: 7000
+    }).status, 'paused');
+
+    const rcPlannerError = parseRemoteTrajectorySession('rc~dev~planner-err', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 远程报错' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 7, createdMs: 2000, completedMs: 2500, content: '' }
+      ]
+    });
+    assert.equal(rcPlannerError.turns[0].status, 'error');
+    assert.equal(syncConversationGoal('rc~dev~planner-err', rcPlannerError.transcriptGoal, store, {
+      turns: rcPlannerError.turns, executions: rcPlannerError.executions, now: 4000
+    }).status, 'paused');
+
+    const rcKilledBg = parseRemoteTrajectorySession('rc~dev~killed-bg', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 杀掉旧后台任务' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 3, createdMs: 2000, completedMs: 2500, content: '', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] },
+        { stepIndex: 2, type: 'GENERIC', status: 6, toolCallId: 't1', toolName: 'run_command', createdMs: 2600, content: 'Tool is running as a background task' },
+        { stepIndex: 3, type: 'PLANNER_RESPONSE', status: 3, createdMs: 3000, completedMs: 3500, content: '已清理旧后台任务并继续。' }
+      ]
+    });
+    assert.equal(rcKilledBg.turns[0].status, 'complete');
+    assert.equal(syncConversationGoal('rc~dev~killed-bg', rcKilledBg.transcriptGoal, store, {
+      turns: rcKilledBg.turns, executions: rcKilledBg.executions, now: 4000
+    }).status, 'active');
+
+    const rcSteered = parseRemoteTrajectorySession('rc~dev~steer1', {
+      steps: [
+        { stepIndex: 0, type: 'USER_INPUT', status: 3, createdMs: 1000, content: '/goal 远程插话任务' },
+        { stepIndex: 1, type: 'PLANNER_RESPONSE', status: 3, createdMs: 2000, completedMs: 3000, content: '', toolCalls: [{ id: 't1', name: 'run_command', args: {} }] },
+        { stepIndex: 2, type: 'GENERIC', status: 2, createdMs: 3100, content: 'Tool is running as a background task' },
+        { stepIndex: 3, type: 'USER_INPUT', status: 3, createdMs: 4000, content: '只在本地跑' },
+        { stepIndex: 4, type: 'PLANNER_RESPONSE', status: 3, createdMs: 5000, completedMs: 6000, content: '收到。' }
+      ]
+    });
+    assert.equal(rcSteered.turns[0].inferredStop, true);
+    assert.equal(syncConversationGoal('rc~dev~steer1', rcSteered.transcriptGoal, store, {
+      turns: rcSteered.turns,
+      executions: rcSteered.executions,
+      now: 7000
+    }).status, 'active');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

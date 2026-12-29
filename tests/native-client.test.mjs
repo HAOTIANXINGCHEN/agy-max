@@ -107,6 +107,60 @@ test('executionState surfaces SYSTEM_MESSAGE wakeup origin, notFullyIdle, and ac
   assert.equal(ex.notFullyIdle,true);
   assert.deepEqual(ex.activeSubagents,[{title:'UI Verification',status:'running'}]);
   assert.deepEqual(Array.from(context.__agyNativeAdapter.subagents('main'), s => s.id).sort(), ['sub-1', 'sub-done', 'sub-nested']);
+
+  // Switched-away conversation (no mounted agentStateProvider) falls back to Redux summary for active background work
+  summaries['bg-tab']={status:1,notFullyIdle:true,backgroundTaskCount:2,latestExecutorTerminationReason:4};
+  summaries['idle-tab']={status:1,notFullyIdle:false,latestExecutorTerminationReason:4};
+  summaries['killed-tab']={status:1,notFullyIdle:true,backgroundTaskCount:1,killed:true};
+  const bgEx=JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('bg-tab')));
+  assert.equal(bgEx.conversationId,'bg-tab');
+  assert.equal(bgEx.status,1);
+  assert.equal(bgEx.notFullyIdle,true);
+  assert.equal(bgEx.backgroundTaskCount,2);
+  assert.equal(bgEx.terminationReason,4);
+  assert.equal(context.__agyNativeAdapter.executionState('idle-tab'),null);
+  assert.equal(context.__agyNativeAdapter.executionState('killed-tab'),null);
+
+  // Explicit cancel on a switched-away background-task tab preserves terminationReason=2,
+  // while an idle canceled summary with unhydrated turns + contextUsage must NOT leak stale terminationReason=2
+  summaries['cancel-bg-tab']={status:1,notFullyIdle:true,backgroundTaskCount:1,latestExecutorTerminationReason:2};
+  const cancelBgEx=JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('cancel-bg-tab')));
+  assert.equal(cancelBgEx.status,1);
+  assert.equal(cancelBgEx.terminationReason,2);
+  assert.equal(cancelBgEx.notFullyIdle,true);
+
+  summaries['idle-cancel-tab']={status:1,notFullyIdle:false,backgroundTaskCount:1,latestExecutorTerminationReason:2};
+  snapshot.conversationId='idle-cancel-tab';
+  snapshot.status=1;
+  snapshot.turns=[];
+  snapshot.contextWindowUsage={estimatedTokensUsed:1200,maxContextTokens:100000};
+  const partialEx=JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('idle-cancel-tab')));
+  assert.equal(partialEx.conversationId,'idle-cancel-tab');
+  assert.equal(partialEx.status,1);
+  assert.equal(partialEx.terminationReason,undefined);
+  assert.equal(partialEx.contextUsage.estimatedTokensUsed,1200);
+
+  // Daemon-only summary with notFullyIdle=false and terminationReason=0 must NOT be treated as active
+  summaries['daemon-zero-tab']={status:1,notFullyIdle:false,backgroundTaskCount:1,latestExecutorTerminationReason:0};
+  assert.equal(context.__agyNativeAdapter.executionState('daemon-zero-tab'),null);
+
+  // Hydrated daemon-only tab preserves explicit notFullyIdle=false so callers do not treat backgroundTaskCount>0 as active
+  snapshot.conversationId='daemon-zero-tab';
+  snapshot.status=1;
+  snapshot.turns=[{startStepIndex:2}];
+  snapshot.executorMetadata={terminationReason:0};
+  const daemonHydrated=JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('daemon-zero-tab')));
+  assert.equal(daemonHydrated.notFullyIdle,false);
+  assert.equal(daemonHydrated.backgroundTaskCount,1);
+
+  // Hydrating tab (turns: [], default state.status=1) must NOT override active Redux summary.status=2
+  summaries['hydrating-run']={status:2,notFullyIdle:true};
+  snapshot.conversationId='hydrating-run';
+  snapshot.status=1;
+  snapshot.turns=[];
+  const hydratingEx=JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('hydrating-run')));
+  assert.equal(hydratingEx.status,2);
+  assert.equal(hydratingEx.notFullyIdle,true);
 });
 
 test('finished subagents do not keep an idle final answer running, but real work still does', () => {

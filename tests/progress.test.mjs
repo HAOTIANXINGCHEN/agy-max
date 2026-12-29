@@ -145,6 +145,31 @@ test('resolveTurnExecution accepts SYSTEM_MESSAGE wakeups and keeps yielded turn
   },'c1');
   assert.equal(daemonOnly.status,'complete');
 
+  // Continuation reasons (7=EARLY_CONTINUE, 12=CHAINED), hook completion (9), and transient unspecified reason with live background work
+  const runningTurn={stepIndexStart:10,status:'running',completedAtMs:null};
+  for(const reason of [7,12]){
+    assert.equal(resolveTurnExecution(runningTurn,{conversationId:'c1',turnStartStepIndex:10,status:1,terminationReason:reason},'c1').status,'running');
+  }
+  assert.equal(resolveTurnExecution(runningTurn,{conversationId:'c1',turnStartStepIndex:10,status:1,terminationReason:9},'c1').status,'complete');
+  for(const extra of [
+    {backgroundTaskCount:1},
+    {waitingStepsCount:1},
+    {hasRunningSubagents:true},
+    {live:{waiting:true}},
+    {live:{inFlightStep:true}},
+    {notFullyIdle:false,live:{inFlightStep:true}}
+  ]){
+    const res=resolveTurnExecution(runningTurn,{conversationId:'c1',turnStartStepIndex:10,status:1,terminationReason:0,...extra},'c1');
+    assert.equal(res.status,'running');
+    assert.equal(res.inferredStop,undefined);
+  }
+  // Daemon task with omitted notFullyIdle and normal NO_TOOL_CALL completion still resolves complete
+  assert.equal(resolveTurnExecution(runningTurn,{conversationId:'c1',turnStartStepIndex:10,status:1,terminationReason:4,backgroundTaskCount:1},'c1').status,'complete');
+  // Unspecified reason with no active signals falls back to inferredStop so UI stops spinning without aborting /goal
+  const inferred=resolveTurnExecution(runningTurn,{conversationId:'c1',turnStartStepIndex:10,status:1,terminationReason:0},'c1');
+  assert.equal(inferred.status,'stopped');
+  assert.equal(inferred.inferredStop,true);
+
   // Explicit user stop and fatal error still take precedence over active children
   assert.equal(resolveTurnExecution(turn,{
     conversationId:'c1',turnStartStepIndex:42,isSystemTurn:true,status:1,terminationReason:2,
@@ -184,6 +209,15 @@ test('readProgress reports subagent, background, and woken live phases accuratel
     });
     assert.equal(pBg.phase,'background');
     assert.equal(pBg.activeSubagentCount,0);
+
+    // Waiting for user approval must not be shadowed by a daemon backgroundTaskCount
+    const pWaitWithDaemon=readProgress(dir,'c1',[runningTurn],steps,9000,null,{
+      conversationId:'c1',turnStartStepIndex:42,status:1,terminationReason:4,
+      backgroundTaskCount:1,waitingStepsCount:1,
+      live:{waiting:true,inFlightStep:false,lastCase:'generic',lastStatus:9,toolName:'run_command'}
+    });
+    assert.equal(pWaitWithDaemon.phase,'waiting');
+    assert.equal(pWaitWithDaemon.phaseDetail,'run_command');
 
     const pWokenLive=readProgress(dir,'c1',[runningTurn],steps,9000,null,{
       conversationId:'c1',turnStartStepIndex:42,status:2,terminationReason:4,
