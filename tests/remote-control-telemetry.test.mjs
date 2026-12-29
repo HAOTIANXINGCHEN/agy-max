@@ -540,3 +540,75 @@ test('Remote Control trajectory waits for native provider, releases idle stream,
   assert.equal(createdStreams.length, beforeFailCount, 'cooling-down id does not re-open stream immediately');
   adapter.dispose();
 });
+
+test('Remote Control trajectory preserves /goal slashCommand items and trailing GOAL_COMPLETE markers in long replies', async () => {
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const createdStreams = [];
+  const rcGoalId = 'rc~host~goal-check';
+  const service = {
+    forkConversation: async () => ({}),
+    createAgentStateProviderForConvo(cid, opts) {
+      let currentState = null;
+      const listeners = new Set();
+      const record = { cid, opts, disposed: false, emit(st) { currentState = st; for (const fn of listeners) fn(st); } };
+      createdStreams.push(record);
+      return {
+        getState: () => currentState,
+        onDidChange: fn => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; },
+        dispose: () => { record.disposed = true; listeners.clear(); }
+      };
+    }
+  };
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries: {} }, projects: { projects: {} } }), dispatch() {} };
+  const inputEl = {
+    '__reactFiber$rc': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null }
+    }
+  };
+  const ctx = vm.createContext({
+    location: { pathname: `/c/${rcGoalId}`, search: '' },
+    document: { querySelector: sel => (sel.includes('agent-input-box') ? inputEl : null), querySelectorAll: () => [] },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(clientSrc, ctx);
+  const adapter = ctx.__agyNativeAdapter;
+  const fetchPromise = adapter.fetchRemoteTrajectory(rcGoalId, { timeoutMs: 1000 });
+  createdStreams[0].emit({
+    status: 1,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        {
+          type: 14, status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 }, createdAt: { seconds: 1798560100n } },
+          step: {
+            case: 'userInput',
+            value: {
+              items: [
+                { chunk: { case: 'slashCommand', value: { name: 'goal' } } },
+                { chunk: { case: 'text', value: '完成远程托管测试验证' } }
+              ]
+            }
+          }
+        },
+        {
+          type: 15, status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 1 }, createdAt: { seconds: 1798560200n } },
+          step: {
+            case: 'plannerResponse',
+            value: { response: `${'结果说明 '.repeat(200)}\n<!-- GOAL_COMPLETE -->` }
+          }
+        }
+      ],
+      generatorMetadatasInSlice: []
+    }
+  });
+  const snap = await fetchPromise;
+  const parsed = parseRemoteTrajectorySession(rcGoalId, snap.data);
+  assert.equal(parsed.transcriptGoal?.text, '完成远程托管测试验证');
+  assert.equal(parsed.transcriptGoal?.status, 'completed');
+  assert.equal(parsed.transcriptGoal?.completedStepIndex, 1);
+  adapter.dispose();
+});
