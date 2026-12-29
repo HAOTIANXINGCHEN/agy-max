@@ -322,6 +322,7 @@ test('stall tracking counts quiet minutes only while a turn runs on its own', ()
   const moved = trackStall(r.next, ex(5), true, t0 + 7 * 60e3);
   assert.deepEqual([moved.next.minutes, moved.next.sinceMs, moved.changed], [0, t0 + 7 * 60e3, true]);
   assert.deepEqual(trackStall(r.next, ex(4, { live: { waiting: true } }), true, t0 + 8 * 60e3), { next: null, changed: true }, 'waiting on the user is not stuck');
+  assert.deepEqual(trackStall(r.next, ex(4, { waitingStepsCount: 1 }), true, t0 + 8 * 60e3), { next: null, changed: true }, 'summary waiting steps are not stuck');
   assert.equal(trackStall(r.next, ex(4, { hasRunningSubagents: true }), true, t0).next, null);
   assert.deepEqual(trackStall(null, ex(4), false, t0), { next: null, changed: false });
 });
