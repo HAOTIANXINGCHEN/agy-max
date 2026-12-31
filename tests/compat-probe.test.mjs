@@ -75,3 +75,103 @@ test('runtime project schemas supplement only a healthy connected renderer', asy
     assert.equal(report.bindings.optional.filter(p => p.matched).length, report.summary.optionalMatched);
   }
 });
+
+test('check-compat CLI flushes full piped --json output without truncation and sets exit codes cleanly', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { fileURLToPath } = await import('node:url');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-check-compat-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('../scripts/check-compat.mjs', import.meta.url));
+  const bundlePath = join(dir, 'main.js');
+  // Pad bundle so stdout JSON and probe run realistically through a pipe.
+  writeFileSync(bundlePath, `${HEALTHY_BUNDLE}\n// ${'x'.repeat(32768)}\n`);
+
+  const okRun = spawnSync(process.execPath, [script, '--bundle', bundlePath, '--json'], { encoding: 'utf8' });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  const parsed = JSON.parse(okRun.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.status, 'pass');
+  assert.equal(parsed.bindings.uiDecoupledCount, 18);
+
+  const strictRun = spawnSync(process.execPath, [script, '--bundle', bundlePath, '--json', '--strict'], { encoding: 'utf8' });
+  assert.equal(strictRun.status, 1);
+  assert.equal(JSON.parse(strictRun.stdout).ok, true);
+
+  const badRulesPath = join(dir, 'bad-rules.json');
+  writeFileSync(badRulesPath, '{invalid');
+  const errRun = spawnSync(process.execPath, [script, '--bundle', bundlePath, '--rules', badRulesPath, '--json'], { encoding: 'utf8' });
+  assert.equal(errRun.status, 2);
+  const errJson = JSON.parse(errRun.stdout);
+  assert.equal(errJson.ok, false);
+  assert.equal(errJson.status, 'error');
+
+  const helpRun = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+  assert.equal(helpRun.status, 0);
+  assert.match(helpRun.stdout, /Usage: npm run check:compat/);
+});
+
+test('check-compat CLI exits promptly after flushing JSON even when live CDP WebSocket never ACKs close', async t => {
+  const { createServer } = await import('node:http');
+  const { createHash } = await import('node:crypto');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+
+  const srv = createServer((req, res) => {
+    if (req.url === '/json/list') {
+      const port = srv.address().port;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ type: 'page', url: `http://127.0.0.1:${port}/`, webSocketDebuggerUrl: `ws://127.0.0.1:${port}/cdp` }]));
+      return;
+    }
+    if (req.url === '/main.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' });
+      res.end(HEALTHY_BUNDLE);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  srv.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.on('data', buf => {
+      if ((buf[0] & 0x0f) !== 0x1) return; // Intentionally never ACK close frames (opcode 0x8).
+      let len = buf[1] & 0x7f, off = 2;
+      if (len === 126) { len = buf.readUInt16BE(2); off = 4; }
+      const mask = buf.subarray(off, off + 4);
+      const payload = Buffer.alloc(len);
+      for (let i = 0; i < len; i++) payload[i] = buf[off + 4 + i] ^ mask[i % 4];
+      const msg = JSON.parse(payload.toString('utf8'));
+      const resp = Buffer.from(JSON.stringify({ id: msg.id, result: { result: { value: { clientVersion: '2.42.0', unwrapped: true } } } }));
+      socket.write(Buffer.concat([Buffer.from([0x81, resp.length]), resp]));
+    });
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const dir = mkdtempSync(join(tmpdir(), 'agy-compat-ws-'));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, `${srv.address().port}\n/devtools/browser/test\n`);
+  const script = fileURLToPath(new URL('../scripts/check-compat.mjs', import.meta.url));
+  const outcome = await new Promise(resolve => {
+    const child = spawn(process.execPath, [script, '--port-file', portFile, '--json']);
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    const guard = setTimeout(() => { child.kill('SIGKILL'); resolve({ timedOut: true, out }); }, 3000);
+    child.on('exit', code => { clearTimeout(guard); resolve({ timedOut: false, code, out }); });
+  });
+  assert.equal(outcome.timedOut, false);
+  assert.equal(outcome.code, 0);
+  const parsed = JSON.parse(outcome.out);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.liveWindow.clientVersion, '2.42.0');
+});

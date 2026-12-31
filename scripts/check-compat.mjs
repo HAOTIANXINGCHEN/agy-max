@@ -19,40 +19,60 @@ function parseArgs(argv) {
   return args;
 }
 
-const opts = parseArgs(process.argv.slice(2));
-if (opts.help) {
-  console.log([
-    'Usage: npm run check:compat -- [options]',
-    '  --bundle <path>     Offline check against a local Antigravity /main.js file',
-    '  --url <origin>      Fetch /main.js from a local Antigravity origin (e.g. http://127.0.0.1:50786)',
-    '  --rules <path>      Overlay a compat-rules.json file during the probe',
-    '  --port-file <path>  Override DevToolsActivePort file path',
-    '  --json              Output machine-readable JSON',
-    '  --strict            Exit non-zero if any optional hook is missing too'
-  ].join('\n'));
-  process.exit(0);
+function flushStream(stream) {
+  return new Promise(resolve => {
+    if (!stream || stream.writableEnded || !stream.writable) {
+      resolve();
+      return;
+    }
+    stream.write('', () => resolve());
+  });
 }
 
-let compatRules = null;
-if (opts.rules) {
-  compatRules = JSON.parse(readFileSync(resolve(opts.rules), 'utf8'));
-} else {
-  const stored = createCompatRulesStore().read();
-  if (stored?.version) compatRules = stored;
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log([
+      'Usage: npm run check:compat -- [options]',
+      '  --bundle <path>     Offline check against a local Antigravity /main.js file',
+      '  --url <origin>      Fetch /main.js from a local Antigravity origin (e.g. http://127.0.0.1:50786)',
+      '  --rules <path>      Overlay a compat-rules.json file during the probe',
+      '  --port-file <path>  Override DevToolsActivePort file path',
+      '  --json              Output machine-readable JSON',
+      '  --strict            Exit non-zero if any optional hook is missing too'
+    ].join('\n'));
+    process.exitCode = 0;
+    return;
+  }
+
+  try {
+    let compatRules = null;
+    if (opts.rules) {
+      compatRules = JSON.parse(readFileSync(resolve(opts.rules), 'utf8'));
+    } else {
+      const stored = createCompatRulesStore().read();
+      if (stored?.version) compatRules = stored;
+    }
+
+    const report = opts.bundle
+      ? probeBundleSource(readFileSync(resolve(opts.bundle), 'utf8'), { compatRules, sourceLabel: resolve(opts.bundle) })
+      : await probeLiveAntigravity({ origin: opts.url, portFile: opts.portFile || undefined, compatRules });
+
+    if (opts.json) console.log(JSON.stringify(report, null, 2));
+    else console.log(formatProbeReport(report));
+
+    const failed = !report.ok || (opts.strict && report.missingOptional.length > 0);
+    // Avoid immediate process.exit() so piped --json output flushes completely before exit.
+    process.exitCode = failed ? 1 : 0;
+  } catch (error) {
+    if (opts.json) console.log(JSON.stringify({ ok: false, status: 'error', error: error?.message || String(error) }, null, 2));
+    else console.error(`[agy-max check:compat] ERROR: ${error?.message || String(error)}`);
+    process.exitCode = 2;
+  }
 }
 
-try {
-  const report = opts.bundle
-    ? probeBundleSource(readFileSync(resolve(opts.bundle), 'utf8'), { compatRules, sourceLabel: resolve(opts.bundle) })
-    : await probeLiveAntigravity({ origin: opts.url, portFile: opts.portFile || undefined, compatRules });
-
-  if (opts.json) console.log(JSON.stringify(report, null, 2));
-  else console.log(formatProbeReport(report));
-
-  const failed = !report.ok || (opts.strict && report.missingOptional.length > 0);
-  process.exit(failed ? 1 : 0);
-} catch (error) {
-  if (opts.json) console.log(JSON.stringify({ ok: false, status: 'error', error: error?.message || String(error) }, null, 2));
-  else console.error(`[agy-max check:compat] ERROR: ${error?.message || String(error)}`);
-  process.exit(2);
-}
+await main();
+await Promise.all([flushStream(process.stdout), flushStream(process.stderr)]);
+// Guard against a stalled/half-open live CDP WebSocket keeping the event loop alive after output has flushed.
+const fallbackExit = setTimeout(() => process.exit(process.exitCode ?? 0), 300);
+fallbackExit.unref();
