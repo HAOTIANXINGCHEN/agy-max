@@ -28,9 +28,9 @@
   </p>
 </div>
 
-**v1.7.2 修复了切换会话时新内容被旧预览覆盖的问题。** 同时连接多个宿主时，其他会话的回复不会再改写当前设置。通过无图形界面的 SSH 连接到 WSL，或使用 WSLg 运行 Linux 客户端时，Max 会使用 Linux 侧的配置。
+**v1.7.3 让后台任务中的 `/goal` 保持进行中。** 手机上打开长会话时会先显示最近的消息，向上翻就能继续读之前的内容。
 
-请在插件中心选择「全部更新」，获取配套的优先事项和概览修复。[发布说明与升级指令](docs/releases/v1.7.2.md#中文) | [在 Mac 上用 SSH 连接 Colab GPU](docs/colab-workspace.md)
+升级核心并重启后，请在插件中心选择「全部更新」。[发布说明与升级指令](docs/releases/v1.7.3.md#中文) | [在 Mac 上用 SSH 连接 Colab GPU](docs/colab-workspace.md)
 
 <p align="center">
   <img src="docs/images/usage-overview.png" alt="用量概览" width="100%" />
@@ -189,6 +189,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ---
 
 ## 更新日志
+
+### v1.7.3
+
+- 等待审批、定时器或子任务时，`/goal` 保持进行中。长指令、文档附件和紧跟中文的 `/goal` 也能识别。
+- 手机打开长会话时先加载最近的消息，上滑可读更早的内容。修复了 Windows 文件链接和历史图片显示。
+- 远程会话会按步骤排列请求，并补齐上下文分类用量。窄窗口中的请求表会自动调整列宽。
+
+[完整 v1.7.3 发布说明](docs/releases/v1.7.3.md#中文)
 
 ### v1.7.2
 

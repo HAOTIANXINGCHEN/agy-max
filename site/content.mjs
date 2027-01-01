@@ -277,7 +277,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.7.2 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.2.md#中文` },
+        { label: 'v1.7.3 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.3.md#中文` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
@@ -288,8 +288,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.7.2',
+          version: 'v1.7.3',
           tag: '最新',
+          title: '后台任务继续运行，手机先看最新消息',
+          highlights: [
+            '等待审批、定时器或子任务时，/goal 保持进行中。长指令、文档附件和紧跟中文的 /goal 也能识别。',
+            '手机打开长会话时先加载最近的消息，上滑可读更早的内容。修复了 Windows 文件链接和历史图片显示。',
+            '远程会话会按步骤排列请求，并补齐上下文分类用量。窄窗口中的请求表会自动调整列宽。'
+          ]
+        },
+        {
+          version: 'v1.7.2',
+          tag: '',
           title: '切换会话时保留最新内容',
           highlights: [
             '连续读取失败时保留上次确认的数据，迟到的预览不会覆盖新内容。',
@@ -875,7 +885,7 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.7.2 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.2.md#english` },
+        { label: 'Full v1.7.3 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.3.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
@@ -886,8 +896,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.7.2',
+          version: 'v1.7.3',
           tag: 'Latest',
+          title: 'Keep goals active and open long chats faster on mobile',
+          highlights: [
+            'Goals stay active during approvals, timers and background work. Long prompts, attached documents and Chinese text immediately after /goal are recognized.',
+            'Mobile Link loads the latest messages first in long chats. Scroll up for earlier history. Windows file links and previously uploaded images work again.',
+            'Remote sessions show requests in step order and include per-category context usage. Request columns adapt to narrower windows.'
+          ]
+        },
+        {
+          version: 'v1.7.2',
+          tag: '',
           title: 'Keep the latest conversation data in view',
           highlights: [
             'Late previews no longer replace fresh data. Repeated read failures keep the last confirmed result on screen.',

@@ -28,9 +28,9 @@
   </p>
 </div>
 
-**Max v1.7.2 keeps the latest conversation data on screen.** Late hover previews and replies from other hosts no longer replace newer data. Linux sessions under WSLg and headless SSH connections into WSL use Linux settings.
+**Max v1.7.3 keeps goals active during background work.** Mobile Link opens long chats at the latest messages and loads earlier history as you scroll up.
 
-Choose **Update all** in Plugin Center for the matching Priority and overview fixes. [Release notes and upgrade instructions](docs/releases/v1.7.2.md#english) | [Colab GPU over SSH on macOS](docs/colab-workspace.md)
+After updating the core and restarting, choose **Update all** in Plugin Center. [Release notes and upgrade instructions](docs/releases/v1.7.3.md#english) | [Colab GPU over SSH on macOS](docs/colab-workspace.md)
 
 <p align="center">
   <img src="docs/images/en/usage-overview.png" alt="Usage overview" width="100%" />
@@ -189,6 +189,14 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.7.3
+
+- Goals stay active during approvals, timers and background work. Long prompts, attached documents and Chinese text immediately after `/goal` are recognized.
+- Mobile Link loads the latest messages first in long chats. Scroll up for earlier history. Windows file links and previously uploaded images work again.
+- Remote sessions show requests in step order and include per-category context usage. Request columns adapt to narrower windows.
+
+[Full v1.7.3 release notes](docs/releases/v1.7.3.md#english)
 
 ### v1.7.2
 
