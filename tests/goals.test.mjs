@@ -64,7 +64,7 @@ test('extractTranscriptGoal survives truncated </USER_REQUEST>, document appendi
   const truncatedPlain = '<USER_REQUEST>\n/goal 完成重构并验证性能指标<truncated 5120 bytes>\n</GOAL>\n</ADDITIONAL_METADATA>';
   const txPlain = extractTranscriptGoal([{ step_index: 5, type: 'USER_INPUT', content: truncatedPlain }]);
   assert.equal(txPlain?.status, 'active');
-  assert.equal(txPlain?.text, '完成重构并验证性能指标');
+  assert.equal(txPlain?.text, '完成重构并验证性能指标…');
 
   assert.equal(extractTranscriptGoal([{ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/goals 查看目标列表\n</USER_REQUEST>' }]), null);
   assert.equal(extractTranscriptGoal([{ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/goal-check 检查一下\n</USER_REQUEST>' }]), null);
@@ -809,5 +809,95 @@ test('parseSessionData + syncConversationGoal keeps /goal active across steering
     }).status, 'active');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('extractTranscriptGoal ignores markers inside code blocks/inline code and completes manual goals on real markers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-goals-markers-'));
+  try {
+    const store = createGoalsStore(dir);
+    const codeOnlySteps = [
+      { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/goal 修复目标栏逻辑\n</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: '代码里用了 `<!-- GOAL_COMPLETE -->` 和：\n```js\nif (reply.includes("<!-- GOAL_CANCELLED -->")) return;\n```' }
+    ];
+    assert.equal(extractTranscriptGoal(codeOnlySteps)?.status, 'active');
+
+    const emptyFenceThenDone = [
+      ...codeOnlySteps,
+      { step_index: 2, type: 'PLANNER_RESPONSE', content: '```\n```\n修复完成！\n<!-- GOAL_COMPLETE -->' }
+    ];
+    assert.equal(extractTranscriptGoal(emptyFenceThenDone)?.status, 'completed');
+
+    // Manual goal ("Set as goal" without any /goal slash command) completes when model emits <!-- GOAL_COMPLETE -->
+    store.save('conv-manual', { text: '手动设定的目标', sourceStepIndex: 2, currentStepIndex: 4, now: 1000 });
+    const manualSteps = [
+      { step_index: 2, type: 'USER_INPUT', content: '<USER_REQUEST>\n手动设定的目标\n</USER_REQUEST>' },
+      { step_index: 5, type: 'PLANNER_RESPONSE', content: '已全部处理完毕。\n<!-- GOAL_COMPLETE -->' }
+    ];
+    const markerTx = extractTranscriptGoal(manualSteps);
+    assert.equal(markerTx?.markerOnly, true);
+    assert.equal(markerTx?.status, 'completed');
+    assert.equal(resolveConversationGoal(markerTx, null), null);
+    assert.equal(resolveConversationGoal(markerTx, store.get('conv-manual')), null);
+
+    // replace: true starts a fresh active goal even when an older goal was paused with checklist/guardrails
+    store.save('conv-replace', { text: '旧目标', checklist: [{ text: '旧检查项', done: false }], guardrails: ['run_tests'], now: 1000 });
+    store.setStatus('conv-replace', 'paused', { now: 3000 });
+    const fresh = store.save('conv-replace', { text: '新目标', sourceStepIndex: 6, currentStepIndex: 8, replace: true, now: 5000 });
+    assert.equal(fresh.status, 'active');
+    assert.equal(fresh.startedAtMs, 5000);
+    assert.deepEqual(fresh.checklist, []);
+    assert.deepEqual(fresh.guardrails, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('in-place edit/revert at the same stepIndex supersedes paused/cleared native goals and drops removed native goals', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-goals-edit-'));
+  try {
+    const store = createGoalsStore(dir);
+    const originalTx = { text: '旧目标', status: 'active', stepIndex: 3, startedAtMs: 10000, updatedAtMs: 10000, completedStepIndex: null };
+    const paused = syncConversationGoal('conv-edit', originalTx, store, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 5, status: 'stopped', completedAtMs: 15000 }],
+      now: 15000
+    });
+    assert.equal(paused.status, 'paused');
+    assert.equal(store.get('conv-edit').fromNative, true);
+    assert.equal(store.get('conv-edit').sourceStartedAtMs, 10000);
+
+    // Re-sending step 3 with newer timestamp supersedes the stale paused entry on the same stepIndex
+    const editedTx = { text: '改后的新目标', status: 'active', stepIndex: 3, startedAtMs: 20000, updatedAtMs: 20000, completedStepIndex: null };
+    const afterEdit = syncConversationGoal('conv-edit', editedTx, store, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 4, status: 'running', completedAtMs: null }],
+      now: 21000
+    });
+    assert.equal(afterEdit.status, 'active');
+    assert.equal(afterEdit.text, '改后的新目标');
+    assert.equal(afterEdit.custom, false);
+
+    // Editing step 3 to remove /goal drops the native-only paused record instead of resurrecting it
+    const afterRemove = syncConversationGoal('conv-edit', null, store, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 4, status: 'complete', completedAtMs: 25000 }],
+      now: 25000
+    });
+    assert.equal(afterRemove, null);
+    assert.equal(store.get('conv-edit'), null);
+
+    // dropFromStep drops goals at/after the reverted step and preserves earlier goals
+    store.save('conv-drop', { text: '第5步目标', sourceStepIndex: 5, currentStepIndex: 6, now: 1000 });
+    assert.equal(store.dropFromStep('conv-drop', 7), false);
+    assert.ok(store.get('conv-drop'));
+    assert.equal(store.dropFromStep('conv-drop', 5), true);
+    assert.equal(store.get('conv-drop'), null);
+
+    // Transient error in persisted executions must NOT pause while that turn is actively retrying (execution.status === 2)
+    assert.equal(findGoalInterruption({ status: 'active', stepIndex: 3, activeAfterStepIndex: 2 }, {
+      turns: [{ stepIndexStart: 3, stepIndexEnd: 6, status: 'running' }],
+      executions: [{ index: 0, terminationReason: 1, stepIndex: 5 }],
+      execution: { conversationId: 'conv-retry', status: 2, turnStartStepIndex: 3, terminationReason: 0 }
+    }), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
