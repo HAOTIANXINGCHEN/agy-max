@@ -11,7 +11,7 @@ import { createSettingsStore, DEFAULT_SETTINGS, registerPluginSettings } from '.
 import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
 import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
-import { createSessionBridge, extractReplySuggestions, normalizeQuota, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
+import { createSessionBridge, extractReplySuggestions, normalizeQuota, stepToChatItems, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
 import { createMobileLinkController, registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
 import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
 
@@ -791,5 +791,47 @@ test('file bridge normalizes Windows drive-letter leading slashes, line anchors,
   } finally {
     fb.dispose();
     rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('stepToChatItems hydrates local brain user-uploaded image URIs while blocking outside paths', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-img-hydrate-'));
+  const brainDir = join(tmpRoot, 'brain');
+  const uploadDir = join(brainDir, 'conv-1', '.user_uploaded');
+  const sysDir = join(brainDir, 'conv-1', '.system_generated');
+  const outsideDir = join(tmpRoot, 'outside');
+  mkdirSync(uploadDir, { recursive: true });
+  mkdirSync(sysDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+    'base64'
+  );
+  const okImg = join(uploadDir, 'shot.png');
+  const sysImg = join(sysDir, 'internal.png');
+  const outsideImg = join(outsideDir, 'secret.png');
+  writeFileSync(okImg, tinyPng);
+  writeFileSync(sysImg, tinyPng);
+  writeFileSync(outsideImg, tinyPng);
+
+  try {
+    const items = stepToChatItems({
+      case: 'userInput',
+      text: '看截图',
+      images: [
+        { mimeType: 'image/png', displayName: 'shot.png', uri: okImg },
+        { mimeType: 'image/png', displayName: 'internal.png', uri: sysImg },
+        { mimeType: 'image/png', displayName: 'secret.png', uri: outsideImg }
+      ]
+    }, { brainDir });
+    assert.equal(items.length, 1);
+    assert.equal(items[0].t, 'user');
+    assert.equal(items[0].images?.length, 1);
+    assert.equal(items[0].images[0].type, 'image/png');
+    assert.equal(items[0].images[0].name, 'shot.png');
+    assert.equal(items[0].images[0].data, tinyPng.toString('base64'));
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
