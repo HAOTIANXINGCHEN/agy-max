@@ -147,6 +147,88 @@ test('parseRemoteTrajectorySession builds complete contextWindow, speed, turns, 
   assert.equal(normalized.workspaceDetails?.recordedBranch, 'main');
 });
 
+test('Issue #936: remote request without its own metadata keeps its step order among the others, including multi-step spans and out-of-order metadata', () => {
+  const planner = stepIndex => ({ stepIndex, type: 'PLANNER_RESPONSE', content: 'Answer', modelUsage: { model: 1530, inputTokens: stepIndex * 100, outputTokens: 10, requestId: `req-${stepIndex}` } });
+  const { database } = normalizeRemoteTrajectoryPayload(RC_ID, {
+    conversationId: RC_ID,
+    steps: [planner(2), planner(6), planner(9)],
+    generatorMetadata: [{ stepIndices: [6], modelEnum: 1530, inputTokens: 600, outputTokens: 10, requestId: 'req-6' }]
+  });
+  assert.deepEqual(database.generations.map(gen => gen.stepIndices), [[2], [6], [9]]);
+
+  const outOfOrder = normalizeRemoteTrajectoryPayload(RC_ID, {
+    conversationId: RC_ID,
+    steps: [planner(5)],
+    generatorMetadata: [
+      { stepIndices: [9], modelEnum: 1530, inputTokens: 900, outputTokens: 10, requestId: 'req-9' },
+      { stepIndices: [3], modelEnum: 1530, inputTokens: 300, outputTokens: 10, requestId: 'req-3' }
+    ]
+  });
+  assert.deepEqual(outOfOrder.database.generations.map(gen => gen.stepIndices), [[3], [5], [9]]);
+
+  const multiSpan = parseRemoteTrajectorySession(RC_ID, {
+    conversationId: RC_ID,
+    steps: [{ stepIndex: 0, type: 'USER_INPUT', content: 'Hi' }, planner(5)],
+    generatorMetadata: [{
+      stepIndices: [4, 8],
+      modelEnum: 1532,
+      inputTokens: 40000,
+      outputTokens: 200,
+      requestId: 'req-4-8',
+      contextWindow: { usedTokens: 40000, maxTokens: 100000, categories: [{ name: 'Messages', numTokens: 30000 }, { name: 'Skills', numTokens: 10000 }] }
+    }]
+  });
+  assert.equal(multiSpan.contextWindow.usedTokens, 40000);
+  assert.deepEqual(
+    multiSpan.contextWindow.categories.filter(c => c.key !== 'free').map(c => [c.label, c.tokens]),
+    [['Messages', 30000], ['Skills', 10000]]
+  );
+});
+
+test('Issue #936: normalizeContextBreakdown reads numTokens and falls back past proto3 zero/empty values to estimatedTokens', () => {
+  const parsed = parseRemoteTrajectorySession(RC_ID, {
+    conversationId: RC_ID,
+    steps: [{ stepIndex: 0, type: 'USER_INPUT', content: 'Hi' }],
+    generatorMetadata: [{
+      stepIndices: [1],
+      modelEnum: 1532,
+      contextWindow: {
+        usedTokens: 10000,
+        maxTokens: 100000,
+        categories: [
+          { name: 'Messages', numTokens: 7000, children: [{ name: 'User', numTokens: 2000 }] },
+          { name: 'Skills', numTokens: 3000, children: [] }
+        ]
+      }
+    }]
+  });
+  assert.deepEqual(
+    parsed.contextWindow.categories.filter(item => item.key !== 'free').map(item => [item.label, item.tokens, item.children.map(child => [child.label, child.tokens])]),
+    [['Messages', 7000, [['User', 2000]]], ['Skills', 3000, []]]
+  );
+
+  const fallback = parseRemoteTrajectorySession(RC_ID, {
+    conversationId: RC_ID,
+    steps: [{ stepIndex: 0, type: 'USER_INPUT', content: 'Hi' }],
+    generatorMetadata: [{
+      stepIndices: [1],
+      modelEnum: 1532,
+      contextWindow: {
+        usedTokens: 10000,
+        maxTokens: 100000,
+        categories: [
+          { name: 'Messages', numTokens: 0, estimatedTokens: 7000, children: [{ name: 'User', numTokens: 0, estimatedTokens: 2000 }] },
+          { name: 'Skills', numTokens: '', estimatedTokens: 3000, children: [] }
+        ]
+      }
+    }]
+  });
+  assert.deepEqual(
+    fallback.contextWindow.categories.filter(item => item.key !== 'free').map(item => [item.label, item.tokens, item.children.map(child => [child.label, child.tokens])]),
+    [['Messages', 7000, [['User', 2000]]], ['Skills', 3000, []]]
+  );
+});
+
 test('normalizeRemoteTrajectoryPayload falls back cleanly when chatModel metadata is stripped (PROD_UI) and handles compaction checkpoints', () => {
   const t0 = 1797155700000;
   const raw = {
@@ -530,7 +612,49 @@ test('Remote Control trajectory waits for native provider, releases idle stream,
   assert.equal(Boolean(hugeSnap.data.oversized), false);
   assert.ok(hugeSnap.data.steps.some(s => s.toolName === 'notify_user'), 'notify_user marker survives GENERIC pruning');
 
-  // 5. Failure cooldown suppresses immediate retry storm after stream error
+  // 5. serializeContextWindow reads BigInt numTokens from protobuf tokenBreakdown groups/children (#936)
+  const numTokId = 'rc~host~num-tokens';
+  const numTokPromise = adapter.fetchRemoteTrajectory(numTokId, { timeoutMs: 1000 });
+  createdStreams.at(-1).emit({
+    status: 1,
+    fullyIdle: true,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [{ type: 14, status: 3, metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 } }, step: { case: 'userInput', value: { userResponse: 'Hi' } } }],
+      generatorMetadatasInSlice: [
+        {
+          executionId: 'ex-num',
+          stepIndices: [1],
+          metadata: {
+            case: 'chatModel',
+            value: {
+              model: 1532,
+              chatStartMetadata: {
+                contextWindowMetadata: {
+                  estimatedTokensUsed: 10000n,
+                  maxContextTokens: 100000n,
+                  tokenBreakdown: {
+                    groups: [
+                      { name: 'Messages', numTokens: 7000n, children: [{ name: 'User', numTokens: 2000n }] },
+                      { name: 'Skills', numTokens: 0n, estimatedTokens: 3000n, children: [] }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  });
+  const numTokSnap = await numTokPromise;
+  const numTokParsed = parseRemoteTrajectorySession(numTokId, numTokSnap.data);
+  assert.deepEqual(
+    numTokParsed.contextWindow.categories.filter(item => item.key !== 'free').map(item => [item.label, item.tokens, item.children.map(child => [child.label, child.tokens])]),
+    [['Messages', 7000, [['User', 2000]]], ['Skills', 3000, []]]
+  );
+
+  // 6. Failure cooldown suppresses immediate retry storm after stream error
   const failId = 'rc~host~failing-stream';
   const failPromise = adapter.fetchRemoteTrajectory(failId, { timeoutMs: 1000 });
   const beforeFailCount = createdStreams.length;
@@ -538,5 +662,77 @@ test('Remote Control trajectory waits for native provider, releases idle stream,
   assert.equal(await failPromise, null);
   assert.equal(await adapter.fetchRemoteTrajectory(failId, { timeoutMs: 1000 }), null);
   assert.equal(createdStreams.length, beforeFailCount, 'cooling-down id does not re-open stream immediately');
+  adapter.dispose();
+});
+
+test('Remote Control trajectory preserves /goal slashCommand items and trailing GOAL_COMPLETE markers in long replies', async () => {
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const createdStreams = [];
+  const rcGoalId = 'rc~host~goal-check';
+  const service = {
+    forkConversation: async () => ({}),
+    createAgentStateProviderForConvo(cid, opts) {
+      let currentState = null;
+      const listeners = new Set();
+      const record = { cid, opts, disposed: false, emit(st) { currentState = st; for (const fn of listeners) fn(st); } };
+      createdStreams.push(record);
+      return {
+        getState: () => currentState,
+        onDidChange: fn => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; },
+        dispose: () => { record.disposed = true; listeners.clear(); }
+      };
+    }
+  };
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries: {} }, projects: { projects: {} } }), dispatch() {} };
+  const inputEl = {
+    '__reactFiber$rc': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null }
+    }
+  };
+  const ctx = vm.createContext({
+    location: { pathname: `/c/${rcGoalId}`, search: '' },
+    document: { querySelector: sel => (sel.includes('agent-input-box') ? inputEl : null), querySelectorAll: () => [] },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(clientSrc, ctx);
+  const adapter = ctx.__agyNativeAdapter;
+  const fetchPromise = adapter.fetchRemoteTrajectory(rcGoalId, { timeoutMs: 1000 });
+  createdStreams[0].emit({
+    status: 1,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        {
+          type: 14, status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 }, createdAt: { seconds: 1798560100n } },
+          step: {
+            case: 'userInput',
+            value: {
+              items: [
+                { chunk: { case: 'slashCommand', value: { name: 'goal' } } },
+                { chunk: { case: 'text', value: '完成远程托管测试验证' } }
+              ]
+            }
+          }
+        },
+        {
+          type: 15, status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 1 }, createdAt: { seconds: 1798560200n } },
+          step: {
+            case: 'plannerResponse',
+            value: { response: `${'结果说明 '.repeat(200)}\n<!-- GOAL_COMPLETE -->` }
+          }
+        }
+      ],
+      generatorMetadatasInSlice: []
+    }
+  });
+  const snap = await fetchPromise;
+  const parsed = parseRemoteTrajectorySession(rcGoalId, snap.data);
+  assert.equal(parsed.transcriptGoal?.text, '完成远程托管测试验证');
+  assert.equal(parsed.transcriptGoal?.status, 'completed');
+  assert.equal(parsed.transcriptGoal?.completedStepIndex, 1);
   adapter.dispose();
 });

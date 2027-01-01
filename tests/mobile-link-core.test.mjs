@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,8 +10,9 @@ import { createHookBus } from '../packages/core/hook-bus.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS, registerPluginSettings } from '../lib/settings.mjs';
 import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
-import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
-import { createSessionBridge, extractReplySuggestions, normalizeQuota, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
+import { createFileBridge, localPathCandidates, openLocalFile } from '../lib/mobile-link/file-bridge.mjs';
+import { createSessionBridge, extractReplySuggestions, normalizeQuota, stepToChatItems, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
+import { selectAdvertiseAddrs } from '../lib/mobile-link/transport.mjs';
 import { createMobileLinkController, registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
 import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
 
@@ -234,6 +235,19 @@ test('built-in mobile-client and mobile-link UI run cleanly on API 4 core withou
   ctx.__agyNativeAdapter.dispose();
 });
 
+const waitFor = async (predicate, timeoutMs = 1500) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('timed out waiting for session update');
+};
+const applyUpdate = (current, update) => [
+  ...current.slice(0, update.start),
+  ...(Array.isArray(update.items) ? update.items : [])
+].slice(0, update.count);
+
 test('completed subagents are never hoisted or pinned to session tail while running subagents stay visible', async () => {
   // 1. Compacted-out subagents (no in-place swarm(add) step): only running ones append to tail
   const compactedSteps = [
@@ -333,7 +347,7 @@ test('completed subagents are never hoisted or pinned to session tail while runn
 
     // When sub-live finishes mid-follow, it remains visible as done without vanishing abruptly
     activeRunning = false;
-    await new Promise(resolve => setTimeout(resolve, 120));
+    await waitFor(() => emitted.some(e => e.ev === 'session' && Array.isArray(e.data?.items)));
     const latestUpdate = [...emitted].reverse().find(e => e.ev === 'session' && Array.isArray(e.data?.items));
     assert.ok(latestUpdate, 'expected follow update when subagent finishes');
     const finishedAgent = latestUpdate.data.items.find(it => it.t === 'agent' && it.id === 'sub-live');
@@ -350,18 +364,6 @@ test('completed subagents are never hoisted or pinned to session tail while runn
 });
 
 test('windowed follow preserves history order and keeps a visible window after session rewind', async () => {
-  const waitFor = async (predicate, timeoutMs = 1500) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail('timed out waiting for session update');
-  };
-  const applyUpdate = (current, update) => [
-    ...current.slice(0, update.start),
-    ...(Array.isArray(update.items) ? update.items : [])
-  ].slice(0, update.count);
 
   const cases = [
     { remaining: 3, visible: ['message-1', 'message-2'], reopened: ['message-1', 'message-2'] },
@@ -455,18 +457,6 @@ test('windowed follow preserves history order and keeps a visible window after s
 });
 
 test('capped subagent detail refresh preserves previously loaded completed agents in place', async () => {
-  const waitFor = async (predicate, timeoutMs = 1500) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail('timed out waiting for refreshed subagents');
-  };
-  const applyUpdate = (current, update) => [
-    ...current.slice(0, update.start),
-    ...(Array.isArray(update.items) ? update.items : [])
-  ].slice(0, update.count);
 
   const baseSteps = [
     { stepIndex: 0, type: 'user', text: 'Run a worker', status: 'done' },
@@ -728,4 +718,300 @@ test('file bridge blocks mixed-slash UNC and NT object device prefixes before to
     fb.dispose();
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('file bridge normalizes Windows drive-letter leading slashes, line anchors, and brain artifacts safely', async () => {
+  const tmpHome = mkdtempSync(join(tmpdir(), 'agy-fb-win-'));
+  const dataDir = join(tmpHome, 'data');
+  const projectDir = join(tmpHome, 'projA');
+  const otherProjDir = join(tmpHome, 'projB');
+  const brainDir = join(tmpHome, '.gemini', 'antigravity', 'brain', 'conv-1');
+  const sysGenDir = join(brainDir, '.system_generated', 'logs');
+  mkdirSync(join(projectDir, 'work-notes'), { recursive: true });
+  mkdirSync(otherProjDir, { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+  mkdirSync(sysGenDir, { recursive: true });
+
+  const reportFile = join(projectDir, 'work-notes', 'report 1.md');
+  const otherFile = join(otherProjDir, 'cross.md');
+  const artifactFile = join(brainDir, 'walkthrough.md');
+  const transcriptFile = join(sysGenDir, 'transcript.jsonl');
+  writeFileSync(reportFile, '# Report\nhello', 'utf8');
+  writeFileSync(otherFile, '# Cross', 'utf8');
+  writeFileSync(artifactFile, '# Walkthrough', 'utf8');
+  writeFileSync(transcriptFile, '{"secret":1}\n', 'utf8');
+
+  const fb = createFileBridge({
+    dataDir,
+    homeDir: tmpHome,
+    getProjectRoute: id => (id === 'pA' ? { kind: 'local', path: projectDir } : null),
+    getAllProjectRoutes: () => [
+      { kind: 'local', path: projectDir },
+      { kind: 'local', path: otherProjDir }
+    ]
+  });
+  try {
+    const posixReport = reportFile.replace(/\\/g, '/');
+    // Line anchor + percent-encoded space
+    const encodedPosix = posixReport.replace('report 1.md', 'report%201.md');
+    const rAnchor = await fb.read({ project: 'pA', path: `${encodedPosix}#L1-L2` });
+    assert.equal(rAnchor.text, '# Report\nhello');
+
+    if (process.platform === 'win32') {
+      // Leading slash before drive letter (e.g. /D:/... parsed from file:///D:/...)
+      const rLead = await fb.read({ project: 'pA', path: `/${posixReport}` });
+      assert.equal(rLead.text, '# Report\nhello');
+      const rLeadAnchor = await fb.read({ project: 'pA', path: `/${encodedPosix}#L10` });
+      assert.equal(rLeadAnchor.text, '# Report\nhello');
+    }
+
+    // Read-only Antigravity brain artifact even without a project id (Outside of Project)
+    const rBrain = await fb.read({ project: '', path: artifactFile });
+    assert.equal(rBrain.text, '# Walkthrough');
+
+    // Cross-project read within authorized local project list
+    const rCross = await fb.read({ project: 'pA', path: otherFile });
+    assert.equal(rCross.text, '# Cross');
+
+    // Internal .system_generated logs under brain must remain blocked
+    await assert.rejects(
+      () => fb.read({ project: '', path: transcriptFile }),
+      /Access to sensitive path is denied/
+    );
+  } finally {
+    fb.dispose();
+    rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('stepToChatItems hydrates local brain user-uploaded image URIs while blocking outside paths', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-img-hydrate-'));
+  const brainDir = join(tmpRoot, 'brain');
+  const uploadDir = join(brainDir, 'conv-1', '.user_uploaded');
+  const sysDir = join(brainDir, 'conv-1', '.system_generated');
+  const outsideDir = join(tmpRoot, 'outside');
+  mkdirSync(uploadDir, { recursive: true });
+  mkdirSync(sysDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+    'base64'
+  );
+  const okImg = join(uploadDir, 'shot.png');
+  const sysImg = join(sysDir, 'internal.png');
+  const outsideImg = join(outsideDir, 'secret.png');
+  writeFileSync(okImg, tinyPng);
+  writeFileSync(sysImg, tinyPng);
+  writeFileSync(outsideImg, tinyPng);
+
+  try {
+    const items = stepToChatItems({
+      case: 'userInput',
+      text: '看截图',
+      images: [
+        { mimeType: 'image/png', displayName: 'shot.png', uri: okImg },
+        { mimeType: 'image/png', displayName: 'internal.png', uri: sysImg },
+        { mimeType: 'image/png', displayName: 'secret.png', uri: outsideImg }
+      ]
+    }, { brainDir });
+    assert.equal(items.length, 1);
+    assert.equal(items[0].t, 'user');
+    assert.equal(items[0].images?.length, 1);
+    assert.equal(items[0].images[0].type, 'image/png');
+    assert.equal(items[0].images[0].name, 'shot.png');
+    assert.equal(items[0].images[0].data, tinyPng.toString('base64'));
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('selectAdvertiseAddrs filters virtual/TUN adapters and APIPA addresses while preserving LAN and public IPs', () => {
+  const res = selectAdvertiseAddrs({
+    discoveredAddrs: [
+      '192.168.31.77:47200',
+      '192.168.48.1:47200',
+      '198.18.0.1:47200',
+      '169.254.12.34:47200',
+      '[240e:1234::1]:47200'
+    ],
+    interfaces: {
+      'WLAN': [{ address: '192.168.31.77', family: 'IPv4', internal: false }],
+      'VMware Network Adapter VMnet1': [{ address: '192.168.48.1', family: 'IPv4', internal: false }],
+      'FlClash': [{ address: '198.18.0.1', family: 'IPv4', internal: false }]
+    }
+  });
+  assert.deepEqual(res.lanAddrs, ['192.168.31.77:47200']);
+  assert.deepEqual(res.publicAddrs, ['[240e:1234::1]:47200']);
+});
+
+test('windowed follow fetches older host chunks when earlier() exceeds initially sliced tail', async () => {
+  const allSteps = Array.from({ length: 12 }, (_, idx) => ({
+    stepIndex: idx,
+    type: 'user',
+    text: `msg-${idx}`,
+    status: 'done'
+  }));
+  const readCalls = [];
+  const adapter = {
+    mobileListWorkspace: async () => ({
+      ok: true,
+      projects: [{ id: 'p1', name: 'Demo', path: '/tmp/demo' }],
+      conversations: [{ id: 'c1', projectId: 'p1', title: 'BigChat', updatedAtMs: 1000 }],
+      models: []
+    }),
+    mobileReadSession: async (_cid, opts = {}) => {
+      readCalls.push(opts);
+      const end = Number.isInteger(opts.before) ? opts.before : allSteps.length;
+      const start = Math.max(0, end - 4);
+      return {
+        ok: true,
+        cascadeId: 'c1',
+        status: 'idle',
+        totalSteps: allSteps.length,
+        startOffset: start,
+        hasEarlier: start > 0,
+        steps: allSteps.slice(start, end),
+        live: { running: false, waiting: false },
+        choices: [],
+        changes: [],
+        tasks: [],
+        subagents: []
+      };
+    },
+    mobileReadSubagents: async () => ({ ok: true, cascadeId: 'c1', subagents: [] })
+  };
+  const bridge = createSessionBridge({
+    ctx: {
+      hubWindows: {
+        list: () => [{ targetId: 'win-big', open: true, connected: true }],
+        evalIn: async (_targetId, expr) => new Function('globalThis', `return (${expr});`)({
+          __agyNativeAdapter: { active: true },
+          __agyMobileAdapter: adapter
+        })
+      }
+    },
+    sessionPollMs: 60000,
+    statePollMs: 0
+  });
+  const peer = { id: 'phone-1', emit: () => {} };
+  bridge.attachPeer(peer, { acks: false });
+  try {
+    await bridge.handleRpc(peer, 'state', {});
+    const opened = await bridge.handleRpc(peer, 'open', { session: 'c1', window: 4 });
+    assert.equal(opened.earlier, true);
+    assert.deepEqual(opened.items.map(it => it.text), ['msg-8', 'msg-9', 'msg-10', 'msg-11']);
+
+    const page1 = await bridge.handleRpc(peer, 'earlier', { session: 'c1', count: 4 });
+    assert.equal(page1.earlier, true);
+    assert.deepEqual(page1.items.map(it => it.text), ['msg-4', 'msg-5', 'msg-6', 'msg-7']);
+
+    const page2 = await bridge.handleRpc(peer, 'earlier', { session: 'c1', count: 4 });
+    assert.equal(page2.earlier, false);
+    assert.deepEqual(page2.items.map(it => it.text), ['msg-0', 'msg-1', 'msg-2', 'msg-3']);
+    assert.equal(readCalls.some(c => c.before === 8), true);
+    assert.equal(readCalls.some(c => c.before === 4), true);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test('mobile read denies internal files even when a project contains the entire brain directory', async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'agy-mobile-private-'));
+  const brain = join(homeDir, '.gemini', 'antigravity', 'brain');
+  const files = join(brain, 'conv', '.system_generated');
+  mkdirSync(files, { recursive: true });
+  const log = join(files, 'transcript.jsonl');
+  writeFileSync(log, 'internal');
+  const note = join(brain, 'conv', 'report.md');
+  writeFileSync(note, 'report');
+  const fb = createFileBridge({ homeDir, dataDir: join(homeDir, 'data'), getProjectRoute: () => ({ path: homeDir }) });
+  t.after(() => { fb.dispose(); rmSync(homeDir, { recursive: true, force: true }); });
+  await assert.rejects(fb.read({ project: 'home', path: log }), /sensitive/);
+  await assert.rejects(fb.download({ project: 'home', path: log }), /sensitive/);
+  assert.equal((await fb.read({ project: 'home', path: note + ':3:10' })).text, 'report');
+  const [item] = stepToChatItems({ case: 'userInput', text: 'note', images: [{ mimeType: 'image/png', uri: note }] }, { brainDir: brain });
+  assert.equal(item.images?.length || 0, 0, 'a caller-supplied image type cannot turn a document into an attachment');
+});
+
+test('large mobile conversations keep the requested tail and forget reverted steps and earlier-page boundaries', async t => {
+  const summary = { status: 1, stepCount: 405, lastModifiedTime: { seconds: 1 } };
+  const steps = Array.from({ length: 405 }, (_, i) => ({ status: 3, step: { case: 'userInput', value: { userResponse: 'm' + i } } }));
+  let reads = 0;
+  const svc = {
+    async getCascadeTrajectory() { reads++; return { status: 1, trajectory: { trajectoryId: 'traj', steps: steps.slice() } }; },
+    async *streamAgentStateUpdates() {
+      yield { update: { status: 1 } };
+      yield { update: { trajectoryId: 'traj', status: 1, mainTrajectoryUpdate: { stepsUpdate: { totalLength: steps.length, steps: steps.slice(-6) } } } };
+    }
+  };
+  const ctx = vm.createContext({ AbortController, setTimeout, clearTimeout });
+  vm.runInContext(readFileSync(join(REPO_ROOT, 'lib/mobile-link/mobile-client.js'), 'utf8'), ctx);
+  const adapter = ctx.__agyCreateMobileAdapter({
+    service: () => svc, executionState: () => null, capabilities: () => ({}), subagents: () => [], liveContextUsage: () => null,
+    store: () => ({ getState: () => ({ trajectorySummaries: { summaries: { c1: summary } } }) })
+  });
+  t.after(() => adapter.dispose());
+  const first = await adapter.mobileReadSession('c1', { window: 3 });
+  assert.equal(first.fastPath, true);
+  assert.equal(first.startOffset, 402);
+  assert.deepEqual(Array.from(first.steps, row => row.text), ['m402', 'm403', 'm404']);
+  const earlier = await adapter.mobileReadSession('c1', { window: 2, before: 402 });
+  assert.deepEqual(Array.from(earlier.steps, row => row.text), ['m400', 'm401']);
+  assert.equal(reads, 1);
+  assert.equal((await adapter.mobileReadSession('c1', { sinceStep: 0, window: 3 })).steps.length, 405);
+  assert.equal((await adapter.mobileReadSession('c1')).steps.length, 405);
+  steps.length = summary.stepCount = 401;
+  summary.lastModifiedTime.seconds++;
+  const afterRevert = await adapter.mobileReadSession('c1', { window: 3 });
+  assert.equal(afterRevert.totalSteps, 401);
+  assert.deepEqual(Array.from(afterRevert.steps, row => row.text), ['m398', 'm399', 'm400']);
+  steps.push({ status: 3, step: { case: 'userInput', value: { userResponse: 'new' } } });
+  summary.stepCount++;
+  summary.lastModifiedTime.seconds++;
+  assert.equal((await adapter.mobileReadSession('c1', { sinceStep: 398 })).steps.at(-1).text, 'new');
+  let unsubscribed = 0, disposed = 0;
+  svc.createAgentStateProviderForConvo = () => ({
+    getState: () => ({ status: 1 }),
+    onDidChange: () => () => { unsubscribed++; },
+    dispose: () => { disposed++; }
+  });
+  const pending = adapter.mobileReadSession('c1', { window: 3 });
+  adapter.dispose();
+  await assert.rejects(pending, /卸载/);
+  await assert.rejects(adapter.mobileReadSession('c1'), /卸载/);
+  assert.equal(unsubscribed, 1);
+  assert.equal(disposed, 1);
+});
+
+test('Windows file link candidates retain drive letters and exclude alternate streams', () => {
+  assert.deepEqual(localPathCandidates('/D:/work/report.md:12:2', 'win32'), ['D:/work/report.md']);
+  assert.ok(localPathCandidates('/D:/work/a%20b.md#L2', 'win32').includes('D:/work/a b.md'));
+  assert.throws(() => localPathCandidates('C:/work/report.md:stream', 'win32'), /Invalid local path/);
+  assert.throws(() => localPathCandidates('file://remote/share/picture.png', 'win32'), /Remote file/);
+  assert.deepEqual(localPathCandidates('/tmp/report:part1', 'darwin'), ['/tmp/report:part1']);
+});
+
+test('mobile file reads reject a replaced file and keep the verified descriptor for downloads', async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'agy-mobile-reads-'));
+  const fb = createFileBridge({ homeDir, dataDir: join(homeDir, 'data'), getProjectRoute: () => ({ path: homeDir }) });
+  t.after(() => { fb.dispose(); rmSync(homeDir, { recursive: true, force: true }); });
+  const path = join(realpathSync.native(homeDir), 'report.md');
+  const replacement = join(homeDir, 'replacement.md');
+  writeFileSync(path, 'report', { flag: 'wx' });
+  writeFileSync(replacement, 'change', { flag: 'wx' });
+  const original = statSync(path);
+  renameSync(replacement, path);
+  assert.throws(() => openLocalFile(path, original), /changed or unavailable/);
+  const params = { project: 'local', path };
+  const chunks = await fb.download({ ...params, pieces: true });
+  const bytes = [];
+  for await (const chunk of chunks.bytes) bytes.push(chunk);
+  assert.equal(Buffer.concat(bytes).toString(), 'change');
+  assert.equal((await fb.download(params)).data, Buffer.from('change').toString('base64'));
+  const image = join(homeDir, 'image.png');
+  writeFileSync(image, Buffer.from([137, 80, 78, 71]));
+  const preview = await fb.image({ ...params, path: image });
+  assert.equal(preview.type, 'image/png');
+  assert.equal((await fb.image({ ...params, path: image, stamp: preview.stamp })).unchanged, true);
 });
