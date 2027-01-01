@@ -343,14 +343,63 @@ test('error classes carry plain advice', () => {
   assert.equal(isAuxiliaryRequest({ kind: 'title' }), true);
   assert.equal(isAuxiliaryRequest({ role: 'side' }), true);
   assert.equal(isAuxiliaryRequest({ auxiliary: true }), true);
+  assert.equal(isAuxiliaryRequest({ kind: 'web_search' }), true);
+  assert.equal(isAuxiliaryRequest({ kind: 'web_fetch' }), true);
+  assert.equal(isAuxiliaryRequest({ oneShot: true }), true);
+  assert.equal(isAuxiliaryRequest({ passthrough: true }), true);
   const auxDropMap = annotateCacheAnomalies([
     { id: 'r1', conversationId: 'c1', model: 'Gemini 4 Neon', timestampMs: 1000, inputTokens: 1000, cacheReadTokens: 20000, outputTokens: 100, status: 'success' },
     { id: 'r-title', conversationId: 'c1', model: 'Gemini 4 Neon', role: 'title', timestampMs: 2000, inputTokens: 6000, cacheReadTokens: 0, outputTokens: 20, status: 'success' },
+    { id: 'r-search', conversationId: 'c1', model: 'Gemini 4 Neon', kind: 'web_search', timestampMs: 3000, inputTokens: 8000, cacheReadTokens: 0, outputTokens: 40, status: 'success' },
+    { id: 'r-oneshot', conversationId: 'c1', model: 'Gemini 4 Neon', oneShot: true, timestampMs: 4000, inputTokens: 7000, cacheReadTokens: 0, outputTokens: 30, status: 'success' },
     { id: 'r2', conversationId: 'c1', model: 'Gemini 4 Neon', timestampMs: 5000, inputTokens: 1000, cacheReadTokens: 20500, outputTokens: 100, status: 'success' }
   ]);
-  assert.equal(auxDropMap.size, 0, 'auxiliary title requests must not trigger or break cache anomaly baselines');
+  assert.equal(auxDropMap.size, 0, 'auxiliary and one-shot passthrough requests must not trigger or break cache anomaly baselines');
+  assert.equal(isAuxiliaryRequest({ role: 'search' }), false, 'generic search role is not misclassified as auxiliary');
   assert.equal(classifyRetryReason('something odd').code, 'other');
   assert.equal(classifyRetryReason(''), null);
+});
+
+test('parseSessionData adds checkpointRequests on top without double-counting transcript generations with auxiliary roles', async () => {
+  const { parseSessionData } = await import('../lib/session-parser.mjs');
+  const run = (role, checkpointRequests = []) => parseSessionData('conv-aux-nodupe', {
+    strict: true,
+    cache: false,
+    includeSessions: false,
+    prebuilt: {
+      steps: [
+        { step_index: 0, type: 'USER_INPUT', content: 'hi' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', content: 'ok', input_tokens: 1000, cache_read_tokens: 200, output_tokens: 100 }
+      ],
+      database: {
+        generations: [{ executionId: 'e1', index: 0, stepIndices: [1], modelName: 'Gemini 4 Neon', role, inputTokens: 1000, cacheReadTokens: 200, outputTokens: 100, error: '' }],
+        times: new Map([[0, { createdMs: 1000 }], [1, { createdMs: 2000, finishedMs: 3000 }]]),
+        checkpointSteps: [],
+        checkpoints: [],
+        checkpointRequests,
+        plannerToolCallIds: new Map(),
+        activePayloadStepIndices: new Set()
+      },
+      taskMarkdown: '',
+      taskUpdatedAtMs: null
+    }
+  }).telemetry;
+
+  assert.equal(run('planner').totalTokens, 1300);
+  assert.equal(run('search').totalTokens, 1300);
+  assert.equal(run('web_search').totalTokens, 1300);
+  assert.equal(run('title').totalTokens, 1300);
+  const withCheckpoint = run('planner', [{
+    stepIndex: 2,
+    isCompaction: true,
+    modelName: 'Gemini 4 Neon',
+    inputTokens: 500,
+    cacheReadTokens: 0,
+    outputTokens: 50,
+    timestampMs: 4000,
+    durationMs: 300
+  }]);
+  assert.equal(withCheckpoint.totalTokens, 1850);
 });
 
 test('a conversation\'s first error is announced, but not one already there when we first looked', () => {
