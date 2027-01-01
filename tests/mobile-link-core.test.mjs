@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { createHookBus } from '../packages/core/hook-bus.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS, registerPluginSettings } from '../lib/settings.mjs';
 import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
-import { createFileBridge, localPathCandidates } from '../lib/mobile-link/file-bridge.mjs';
+import { createFileBridge, localPathCandidates, openLocalFile } from '../lib/mobile-link/file-bridge.mjs';
 import { createSessionBridge, extractReplySuggestions, normalizeQuota, stepToChatItems, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
 import { selectAdvertiseAddrs } from '../lib/mobile-link/transport.mjs';
 import { createMobileLinkController, registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
@@ -1001,4 +1001,27 @@ test('Windows file link candidates retain drive letters and exclude alternate st
   assert.throws(() => localPathCandidates('C:/work/report.md:stream', 'win32'), /Invalid local path/);
   assert.throws(() => localPathCandidates('file://remote/share/picture.png', 'win32'), /Remote file/);
   assert.deepEqual(localPathCandidates('/tmp/report:part1', 'darwin'), ['/tmp/report:part1']);
+});
+
+test('mobile file reads reject a replaced file and keep the verified descriptor for downloads', async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'agy-mobile-reads-'));
+  const fb = createFileBridge({ homeDir, dataDir: join(homeDir, 'data'), getProjectRoute: () => ({ path: homeDir }) });
+  t.after(() => { fb.dispose(); rmSync(homeDir, { recursive: true, force: true }); });
+  const path = join(realpathSync.native(homeDir), 'report.md');
+  writeFileSync(path, 'report');
+  const original = statSync(path);
+  renameSync(path, path + '.old');
+  writeFileSync(path, 'change');
+  assert.throws(() => openLocalFile(path, original), /changed or unavailable/);
+  const params = { project: 'local', path };
+  const chunks = await fb.download({ ...params, pieces: true });
+  const bytes = [];
+  for await (const chunk of chunks.bytes) bytes.push(chunk);
+  assert.equal(Buffer.concat(bytes).toString(), 'change');
+  assert.equal((await fb.download(params)).data, Buffer.from('change').toString('base64'));
+  const image = join(homeDir, 'image.png');
+  writeFileSync(image, Buffer.from([137, 80, 78, 71]));
+  const preview = await fb.image({ ...params, path: image });
+  assert.equal(preview.type, 'image/png');
+  assert.equal((await fb.image({ ...params, path: image, stamp: preview.stamp })).unchanged, true);
 });
