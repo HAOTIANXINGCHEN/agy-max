@@ -9,6 +9,7 @@
    - Core debugging attachment & telemetry foundation derived from WhiteBr1ck/agy-powertools (https://github.com/WhiteBr1ck/agy-powertools, MIT License).
    - Renamed macOS app detection, completed subagent status and late sidebar refresh adapted from WhiteBr1ck/agy-powertools v2.20.16 (#786, #792, #804; MIT License, Copyright (c) 2026 WhiteBr1ck and contributors).
    - Proxied TLS session-ticket pending-read guard, IP-endpoint TLS host/SNI handling and 2.43+ sidebar store guards adapted from WhiteBr1ck/agy-powertools v2.20.24–v2.20.25 (#874, #876, #880, #886; MIT License, Copyright (c) 2026 WhiteBr1ck and contributors).
+   - Remote context counts and request order, responsive request columns and Swarm activity handling adapted from WhiteBr1ck/agy-powertools (#936, #940, #948, #950; MIT License, Copyright (c) 2026 WhiteBr1ck and contributors).
    - Gemini model aliases and display names adapted from WhiteBr1ck/agy-powertools commit 960ff670fe9ec4d782bcbc61195cd5068e2dc601 (MIT License, Copyright (c) 2026 WhiteBr1ck and contributors).
    - Optical themes & modern workbench design inspired by RMvdesi/obsidian-prism (https://github.com/RMvdesi/obsidian-prism; clean-room MIT implementation, see docs/PRISM_COMPATIBILITY.md).
    - CDP Fetch /main.js menu-localization hook, Codex/Claude light-dark() palettes, Korean (ko) catalog, 12s cold-start reopen guard, and SQLite immutable WAL read fallback adapted from imhanjie/agy-theme-pure (https://github.com/imhanjie/agy-theme-pure, MIT License).

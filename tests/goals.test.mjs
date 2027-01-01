@@ -821,6 +821,9 @@ test('extractTranscriptGoal ignores markers inside code blocks/inline code and c
       { step_index: 1, type: 'PLANNER_RESPONSE', content: '代码里用了 `<!-- GOAL_COMPLETE -->` 和：\n```js\nif (reply.includes("<!-- GOAL_CANCELLED -->")) return;\n```' }
     ];
     assert.equal(extractTranscriptGoal(codeOnlySteps)?.status, 'active');
+    const example = { type: 'PLANNER_RESPONSE', content: '~~~html\n<!-- GOAL_COMPLETE -->' };
+    assert.equal(extractTranscriptGoal([...codeOnlySteps, example])?.status, 'active', 'streaming code block');
+    assert.equal(extractTranscriptGoal([{ type: 'PLANNER_RESPONSE', content: '请勿输出 <!-- GOAL_COMPLETE --> 这段示例' }]), null);
 
     const emptyFenceThenDone = [
       ...codeOnlySteps,
@@ -865,6 +868,12 @@ test('in-place edit/revert at the same stepIndex supersedes paused/cleared nativ
     assert.equal(paused.status, 'paused');
     assert.equal(store.get('conv-edit').fromNative, true);
     assert.equal(store.get('conv-edit').sourceStartedAtMs, 10000);
+
+    const partial = syncConversationGoal('conv-edit', null, store, {
+      turns: [{ stepIndexStart: 8, stepIndexEnd: 12, status: 'complete' }]
+    });
+    assert.equal(partial?.status, 'paused', 'a tail-only snapshot omits the original goal step');
+    assert.equal(store.get('conv-edit')?.text, '旧目标');
 
     // Re-sending step 3 with newer timestamp supersedes the stale paused entry on the same stepIndex
     const editedTx = { text: '改后的新目标', status: 'active', stepIndex: 3, startedAtMs: 20000, updatedAtMs: 20000, completedStepIndex: null };

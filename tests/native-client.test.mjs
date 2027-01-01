@@ -172,7 +172,7 @@ test('finished subagents do not keep an idle final answer running, but real work
   const state = { conversationId: 'main', status: 1, turns: [{ startStepIndex: 0 }], executorMetadata: { terminationReason: 4 }, trajectorySlice: { stepsInSlice: [answer] } };
   const value = { store, cascadeContext: { state: { agentStateProvider: { getState: () => state } } } };
   const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value } } };
-  const context = vm.createContext({ document: { querySelector: () => element } });
+  const context = vm.createContext({ performance: { timeOrigin: Date.now()-5000 }, document: { querySelector: () => element } });
   vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
   const adapter = context.__agyNativeAdapter;
   const check = (running, reason) => {
@@ -194,6 +194,16 @@ test('finished subagents do not keep an idle final answer running, but real work
   child.latestExecutorTerminationReason = 12;
   check(true, 'child continuing');
   delete child.latestExecutorTerminationReason;
+  child.trajectoryMetadata.subagentSpec = { typeName: 'SWARM_WORKER' };
+  child.lastModifiedTime = { seconds: Math.floor(Date.now() / 1000) };
+  check(true, 'a live Swarm worker can be parked between turns');
+  assert.equal(adapter.subagents('main')[0].status, 'running');
+  child.killed = true;
+  check(false, 'stopped worker');
+  delete child.killed;
+  child.lastModifiedTime.seconds = 1;
+  check(false, 'idle worker left behind by an earlier app session');
+  delete child.trajectoryMetadata.subagentSpec;
   child.status = 2;
   check(true, 'child running');
   child.status = 1;
