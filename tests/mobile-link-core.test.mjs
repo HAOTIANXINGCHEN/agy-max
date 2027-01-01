@@ -235,6 +235,19 @@ test('built-in mobile-client and mobile-link UI run cleanly on API 4 core withou
   ctx.__agyNativeAdapter.dispose();
 });
 
+const waitFor = async (predicate, timeoutMs = 1500) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('timed out waiting for session update');
+};
+const applyUpdate = (current, update) => [
+  ...current.slice(0, update.start),
+  ...(Array.isArray(update.items) ? update.items : [])
+].slice(0, update.count);
+
 test('completed subagents are never hoisted or pinned to session tail while running subagents stay visible', async () => {
   // 1. Compacted-out subagents (no in-place swarm(add) step): only running ones append to tail
   const compactedSteps = [
@@ -334,7 +347,7 @@ test('completed subagents are never hoisted or pinned to session tail while runn
 
     // When sub-live finishes mid-follow, it remains visible as done without vanishing abruptly
     activeRunning = false;
-    await new Promise(resolve => setTimeout(resolve, 120));
+    await waitFor(() => emitted.some(e => e.ev === 'session' && Array.isArray(e.data?.items)));
     const latestUpdate = [...emitted].reverse().find(e => e.ev === 'session' && Array.isArray(e.data?.items));
     assert.ok(latestUpdate, 'expected follow update when subagent finishes');
     const finishedAgent = latestUpdate.data.items.find(it => it.t === 'agent' && it.id === 'sub-live');
@@ -351,18 +364,6 @@ test('completed subagents are never hoisted or pinned to session tail while runn
 });
 
 test('windowed follow preserves history order and keeps a visible window after session rewind', async () => {
-  const waitFor = async (predicate, timeoutMs = 1500) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail('timed out waiting for session update');
-  };
-  const applyUpdate = (current, update) => [
-    ...current.slice(0, update.start),
-    ...(Array.isArray(update.items) ? update.items : [])
-  ].slice(0, update.count);
 
   const cases = [
     { remaining: 3, visible: ['message-1', 'message-2'], reopened: ['message-1', 'message-2'] },
@@ -456,18 +457,6 @@ test('windowed follow preserves history order and keeps a visible window after s
 });
 
 test('capped subagent detail refresh preserves previously loaded completed agents in place', async () => {
-  const waitFor = async (predicate, timeoutMs = 1500) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail('timed out waiting for refreshed subagents');
-  };
-  const applyUpdate = (current, update) => [
-    ...current.slice(0, update.start),
-    ...(Array.isArray(update.items) ? update.items : [])
-  ].slice(0, update.count);
 
   const baseSteps = [
     { stepIndex: 0, type: 'user', text: 'Run a worker', status: 'done' },
@@ -1008,10 +997,11 @@ test('mobile file reads reject a replaced file and keep the verified descriptor 
   const fb = createFileBridge({ homeDir, dataDir: join(homeDir, 'data'), getProjectRoute: () => ({ path: homeDir }) });
   t.after(() => { fb.dispose(); rmSync(homeDir, { recursive: true, force: true }); });
   const path = join(realpathSync.native(homeDir), 'report.md');
-  writeFileSync(path, 'report');
+  const replacement = join(homeDir, 'replacement.md');
+  writeFileSync(path, 'report', { flag: 'wx' });
+  writeFileSync(replacement, 'change', { flag: 'wx' });
   const original = statSync(path);
-  renameSync(path, path + '.old');
-  writeFileSync(path, 'change');
+  renameSync(replacement, path);
   assert.throws(() => openLocalFile(path, original), /changed or unavailable/);
   const params = { project: 'local', path };
   const chunks = await fb.download({ ...params, pieces: true });
