@@ -729,3 +729,67 @@ test('file bridge blocks mixed-slash UNC and NT object device prefixes before to
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('file bridge normalizes Windows drive-letter leading slashes, line anchors, and brain artifacts safely', async () => {
+  const tmpHome = mkdtempSync(join(tmpdir(), 'agy-fb-win-'));
+  const dataDir = join(tmpHome, 'data');
+  const projectDir = join(tmpHome, 'projA');
+  const otherProjDir = join(tmpHome, 'projB');
+  const brainDir = join(tmpHome, '.gemini', 'antigravity', 'brain', 'conv-1');
+  const sysGenDir = join(brainDir, '.system_generated', 'logs');
+  mkdirSync(join(projectDir, 'work-notes'), { recursive: true });
+  mkdirSync(otherProjDir, { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+  mkdirSync(sysGenDir, { recursive: true });
+
+  const reportFile = join(projectDir, 'work-notes', 'report 1.md');
+  const otherFile = join(otherProjDir, 'cross.md');
+  const artifactFile = join(brainDir, 'walkthrough.md');
+  const transcriptFile = join(sysGenDir, 'transcript.jsonl');
+  writeFileSync(reportFile, '# Report\nhello', 'utf8');
+  writeFileSync(otherFile, '# Cross', 'utf8');
+  writeFileSync(artifactFile, '# Walkthrough', 'utf8');
+  writeFileSync(transcriptFile, '{"secret":1}\n', 'utf8');
+
+  const fb = createFileBridge({
+    dataDir,
+    homeDir: tmpHome,
+    getProjectRoute: id => (id === 'pA' ? { kind: 'local', path: projectDir } : null),
+    getAllProjectRoutes: () => [
+      { kind: 'local', path: projectDir },
+      { kind: 'local', path: otherProjDir }
+    ]
+  });
+  try {
+    const posixReport = reportFile.replace(/\\/g, '/');
+    // Line anchor + percent-encoded space
+    const encodedPosix = posixReport.replace('report 1.md', 'report%201.md');
+    const rAnchor = await fb.read({ project: 'pA', path: `${encodedPosix}#L1-L2` });
+    assert.equal(rAnchor.text, '# Report\nhello');
+
+    if (process.platform === 'win32') {
+      // Leading slash before drive letter (e.g. /D:/... parsed from file:///D:/...)
+      const rLead = await fb.read({ project: 'pA', path: `/${posixReport}` });
+      assert.equal(rLead.text, '# Report\nhello');
+      const rLeadAnchor = await fb.read({ project: 'pA', path: `/${encodedPosix}#L10` });
+      assert.equal(rLeadAnchor.text, '# Report\nhello');
+    }
+
+    // Read-only Antigravity brain artifact even without a project id (Outside of Project)
+    const rBrain = await fb.read({ project: '', path: artifactFile });
+    assert.equal(rBrain.text, '# Walkthrough');
+
+    // Cross-project read within authorized local project list
+    const rCross = await fb.read({ project: 'pA', path: otherFile });
+    assert.equal(rCross.text, '# Cross');
+
+    // Internal .system_generated logs under brain must remain blocked
+    await assert.rejects(
+      () => fb.read({ project: '', path: transcriptFile }),
+      /Access to sensitive path is denied/
+    );
+  } finally {
+    fb.dispose();
+    rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
