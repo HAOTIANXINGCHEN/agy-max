@@ -12,6 +12,7 @@ import { nativeSource } from '../lib/native-host.mjs';
 import { createPairingManager } from '../lib/mobile-link/pairing.mjs';
 import { createFileBridge } from '../lib/mobile-link/file-bridge.mjs';
 import { createSessionBridge, extractReplySuggestions, normalizeQuota, stepToChatItems, stepsToChatItems } from '../lib/mobile-link/session-bridge.mjs';
+import { selectAdvertiseAddrs } from '../lib/mobile-link/transport.mjs';
 import { createMobileLinkController, registerModule as registerMobileLink } from '../lib/mobile-link/service.mjs';
 import { PLUGIN_SETTINGS as MOBILE_LINK_SETTINGS } from '../lib/mobile-link/settings.mjs';
 
@@ -833,5 +834,95 @@ test('stepToChatItems hydrates local brain user-uploaded image URIs while blocki
     assert.equal(items[0].images[0].data, tinyPng.toString('base64'));
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('selectAdvertiseAddrs filters virtual/TUN adapters and APIPA addresses while preserving LAN and public IPs', () => {
+  const res = selectAdvertiseAddrs({
+    discoveredAddrs: [
+      '192.168.31.77:47200',
+      '192.168.48.1:47200',
+      '198.18.0.1:47200',
+      '169.254.12.34:47200',
+      '[240e:1234::1]:47200'
+    ],
+    interfaces: {
+      'WLAN': [{ address: '192.168.31.77', family: 'IPv4', internal: false }],
+      'VMware Network Adapter VMnet1': [{ address: '192.168.48.1', family: 'IPv4', internal: false }],
+      'FlClash': [{ address: '198.18.0.1', family: 'IPv4', internal: false }]
+    }
+  });
+  assert.deepEqual(res.lanAddrs, ['192.168.31.77:47200']);
+  assert.deepEqual(res.publicAddrs, ['[240e:1234::1]:47200']);
+});
+
+test('windowed follow fetches older host chunks when earlier() exceeds initially sliced tail', async () => {
+  const allSteps = Array.from({ length: 12 }, (_, idx) => ({
+    stepIndex: idx,
+    type: 'user',
+    text: `msg-${idx}`,
+    status: 'done'
+  }));
+  const readCalls = [];
+  const adapter = {
+    mobileListWorkspace: async () => ({
+      ok: true,
+      projects: [{ id: 'p1', name: 'Demo', path: '/tmp/demo' }],
+      conversations: [{ id: 'c1', projectId: 'p1', title: 'BigChat', updatedAtMs: 1000 }],
+      models: []
+    }),
+    mobileReadSession: async (_cid, opts = {}) => {
+      readCalls.push(opts);
+      const end = Number.isInteger(opts.before) ? opts.before : allSteps.length;
+      const start = Math.max(0, end - 4);
+      return {
+        ok: true,
+        cascadeId: 'c1',
+        status: 'idle',
+        totalSteps: allSteps.length,
+        startOffset: start,
+        hasEarlier: start > 0,
+        steps: allSteps.slice(start, end),
+        live: { running: false, waiting: false },
+        choices: [],
+        changes: [],
+        tasks: [],
+        subagents: []
+      };
+    },
+    mobileReadSubagents: async () => ({ ok: true, cascadeId: 'c1', subagents: [] })
+  };
+  const bridge = createSessionBridge({
+    ctx: {
+      hubWindows: {
+        list: () => [{ targetId: 'win-big', open: true, connected: true }],
+        evalIn: async (_targetId, expr) => new Function('globalThis', `return (${expr});`)({
+          __agyNativeAdapter: { active: true },
+          __agyMobileAdapter: adapter
+        })
+      }
+    },
+    sessionPollMs: 60000,
+    statePollMs: 0
+  });
+  const peer = { id: 'phone-1', emit: () => {} };
+  bridge.attachPeer(peer, { acks: false });
+  try {
+    await bridge.handleRpc(peer, 'state', {});
+    const opened = await bridge.handleRpc(peer, 'open', { session: 'c1', window: 4 });
+    assert.equal(opened.earlier, true);
+    assert.deepEqual(opened.items.map(it => it.text), ['msg-8', 'msg-9', 'msg-10', 'msg-11']);
+
+    const page1 = await bridge.handleRpc(peer, 'earlier', { session: 'c1', count: 4 });
+    assert.equal(page1.earlier, true);
+    assert.deepEqual(page1.items.map(it => it.text), ['msg-4', 'msg-5', 'msg-6', 'msg-7']);
+
+    const page2 = await bridge.handleRpc(peer, 'earlier', { session: 'c1', count: 4 });
+    assert.equal(page2.earlier, false);
+    assert.deepEqual(page2.items.map(it => it.text), ['msg-0', 'msg-1', 'msg-2', 'msg-3']);
+    assert.equal(readCalls.some(c => c.before === 8), true);
+    assert.equal(readCalls.some(c => c.before === 4), true);
+  } finally {
+    bridge.dispose();
   }
 });
