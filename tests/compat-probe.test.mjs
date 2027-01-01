@@ -137,7 +137,12 @@ test('check-compat CLI exits promptly after flushing JSON even when live CDP Web
     }
     res.writeHead(404).end();
   });
+  const upgraded = new Set();
   srv.on('upgrade', (req, socket) => {
+    upgraded.add(socket);
+    socket.once('close', () => upgraded.delete(socket));
+    // The CLI exits without a close ACK. Windows may reset this upgraded socket.
+    socket.on('error', error => assert.equal(error.code, 'ECONNRESET'));
     const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.on('data', buf => {
@@ -154,9 +159,9 @@ test('check-compat CLI exits promptly after flushing JSON even when live CDP Web
   });
   await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
   const dir = mkdtempSync(join(tmpdir(), 'agy-compat-ws-'));
-  t.after(() => {
-    srv.closeAllConnections?.();
-    srv.close();
+  t.after(async () => {
+    for (const socket of upgraded) socket.destroy();
+    await new Promise(resolve => srv.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   });
   const portFile = join(dir, 'DevToolsActivePort');
@@ -165,9 +170,9 @@ test('check-compat CLI exits promptly after flushing JSON even when live CDP Web
   const outcome = await new Promise(resolve => {
     const child = spawn(process.execPath, [script, '--port-file', portFile, '--json']);
     let out = '';
-    child.stdout.on('data', chunk => { out += chunk; });
+    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk; });
     const guard = setTimeout(() => { child.kill('SIGKILL'); resolve({ timedOut: true, out }); }, 3000);
-    child.on('exit', code => { clearTimeout(guard); resolve({ timedOut: false, code, out }); });
+    child.on('close', code => { clearTimeout(guard); resolve({ timedOut: false, code, out }); });
   });
   assert.equal(outcome.timedOut, false);
   assert.equal(outcome.code, 0);
